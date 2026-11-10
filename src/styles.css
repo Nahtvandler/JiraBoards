@@ -1932,3 +1932,37 @@ tbody tr:last-child td {
 .issue-key {
   flex-wrap: wrap;
 }
+
+.field textarea {
+  border: 1px solid #e3e8f1;
+  border-radius: 7px;
+  background: #fff;
+  padding: 11px 12px;
+  width: 100%;
+  color: #425474;
+  font:
+    11px/1.8 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  resize: vertical;
+  min-height: 120px;
+}
+.source-editor .info-note {
+  margin: 0 0 22px;
+}
+.source-editor .field input:disabled,
+.source-editor .field textarea:disabled {
+  opacity: 0.65;
+}
+@media (max-width: 700px) {
+  .page-heading {
+    flex-wrap: wrap;
+  }
+  .heading-actions {
+    margin-top: 8px;
+  }
+  .source-settings-button {
+    font-size: 10px;
+  }
+}

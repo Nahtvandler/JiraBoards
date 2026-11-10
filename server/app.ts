@@ -9,7 +9,7 @@ import {
 import { drillIssues, range, reportWidget } from "./analytics.ts";
 import type { Config } from "./config.ts";
 import type { Store } from "./store.ts";
-import type { SyncService } from "./sync.ts";
+import { DashboardNotFound, type SyncService } from "./sync.ts";
 
 export function createApp(store: Store, config: Config, sync: SyncService) {
   const app = express();
@@ -34,10 +34,16 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     next();
   });
   app.use(express.json({ limit: "256kb" }));
-  app.get("/api/status", (_req, res) => res.json(sync.status()));
-  app.post("/api/sync", async (_req, res) => res.json(await sync.run()));
-  app.get("/api/options", (_req, res) => {
-    const issues = store.issues(config.source);
+  const dashboardId = (value: unknown) =>
+    z.string().min(1).max(100).optional().parse(value);
+  app.get("/api/status", (req, res) =>
+    res.json(sync.status(dashboardId(req.query.dashboardId))),
+  );
+  app.post("/api/sync", async (req, res) =>
+    res.json(await sync.run(dashboardId(req.body?.dashboardId))),
+  );
+  app.get("/api/options", (req, res) => {
+    const issues = sync.issues(dashboardId(req.query.dashboardId));
     const unique = (field: "team" | "assignee" | "type") =>
       [...new Set(issues.map((i) => i[field]))].sort((a, b) =>
         a.localeCompare(b, "ru"),
@@ -52,25 +58,34 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
   app.post("/api/dashboards", (req, res) => {
     const input = dashboardInputSchema.parse(req.body);
     range(input.filters, config.REPORT_TIMEZONE);
-    res.status(201).json(store.saveDashboard(input));
+    const dashboard = store.saveDashboard(input);
+    res.status(201).json(dashboard);
+    if (!sync.status(dashboard.id).lastSuccess) void sync.run(dashboard.id);
   });
   app.put("/api/dashboards/:id", (req, res) => {
-    if (!store.dashboard(req.params.id)) {
+    const previous = store.dashboard(req.params.id);
+    if (!previous) {
       res.status(404).json({ error: "Дашборд не найден." });
       return;
     }
     const input = dashboardInputSchema.parse(req.body);
     range(input.filters, config.REPORT_TIMEZONE);
-    res.json(store.saveDashboard(input, req.params.id));
+    sync.remember(previous.id);
+    const dashboard = store.saveDashboard(input, req.params.id);
+    res.json(dashboard);
+    if (JSON.stringify(previous.source) !== JSON.stringify(dashboard.source))
+      void sync.run(dashboard.id);
   });
   const reportInput = z.object({
+    dashboardId: z.string().min(1).max(100).optional(),
     filters: filtersSchema,
     widgets: z.array(widgetSchema).max(30),
   });
   app.post("/api/report", (req, res) => {
-    const { filters, widgets } = reportInput.parse(req.body);
+    const { filters, widgets, dashboardId } = reportInput.parse(req.body);
+    const queryConfig = sync.configuration(dashboardId);
     const period = range(filters, config.REPORT_TIMEZONE);
-    const issues = store.issues(config.source);
+    const issues = sync.issues(dashboardId);
     res.json({
       ...period,
       timezone: config.REPORT_TIMEZONE,
@@ -80,12 +95,13 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
           filters,
           w,
           config.REPORT_TIMEZONE,
-          config.aiLabels,
+          queryConfig.aiLabels,
         ),
       ),
     });
   });
   const drillInput = z.object({
+    dashboardId: z.string().min(1).max(100).optional(),
     filters: filtersSchema,
     widget: widgetSchema,
     drill: drillSchema,
@@ -93,14 +109,16 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     search: z.string().max(200).default(""),
   });
   app.post("/api/issues", (req, res) => {
-    const { filters, widget, drill, page, search } = drillInput.parse(req.body);
+    const { filters, widget, drill, page, search, dashboardId } =
+      drillInput.parse(req.body);
+    const queryConfig = sync.configuration(dashboardId);
     const all = drillIssues(
-      store.issues(config.source),
+      sync.issues(dashboardId),
       filters,
       widget,
       drill,
       config.REPORT_TIMEZONE,
-      config.aiLabels,
+      queryConfig.aiLabels,
     );
     const q = search.trim().toLocaleLowerCase("ru");
     const issues = q
@@ -129,6 +147,10 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
       res: express.Response,
       _next: express.NextFunction,
     ) => {
+      if (err instanceof DashboardNotFound) {
+        res.status(404).json({ error: err.message });
+        return;
+      }
       if (err instanceof ZodError) {
         res.status(400).json({
           error: "Некорректные параметры запроса.",

@@ -5,7 +5,7 @@ import { loadConfig } from "./config.ts";
 import { Store } from "./store.ts";
 import { SyncService } from "./sync.ts";
 const config = loadConfig();
-const store = new Store(config.DB_PATH);
+const store = new Store(config.DB_PATH, config.sourceDefaults);
 const sync = new SyncService(store, config);
 const app = createApp(store, config, sync);
 app.use(express.static(resolve("dist")));
@@ -17,8 +17,8 @@ const server = app.listen(config.PORT, config.HOST, () => {
   sync.start();
 });
 const shutdown = () => {
-  sync.stop();
-  server.close(() => {
+  server.close(async () => {
+    await sync.stop();
     store.close();
     process.exit(0);
   });

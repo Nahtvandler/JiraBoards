@@ -1,4 +1,10 @@
-import type { AiKind, AiLabels, Issue, Widget } from "./model.ts";
+import type {
+  AiKind,
+  AiLabels,
+  Issue,
+  SourceSettings,
+  Widget,
+} from "./model.ts";
 
 export const aiKindNames: Record<AiKind, string> = {
   ai: "Все AI",
@@ -32,4 +38,18 @@ export function widgetAiKind(widget: Widget): AiKind {
       ? "ai"
       : widget.scope
     : (widget.aiKind ?? "ai");
+}
+
+export function labelsFromSource(source: SourceSettings): AiLabels {
+  return {
+    ai: [
+      ...new Set([
+        ...source.aiLabels,
+        ...source.sddLabels,
+        ...source.hgsdlcLabels,
+      ]),
+    ],
+    sdd: source.sddLabels,
+    hgsdlc: source.hgsdlcLabels,
+  };
 }

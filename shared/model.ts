@@ -42,9 +42,37 @@ export const widgetSchema = z.object({
     issueType: "",
   }),
 });
+const labelListSchema = z
+  .array(z.string().trim().min(1).max(255))
+  .max(100)
+  .transform((labels) => [...new Set(labels)]);
+export const sourceSettingsSchema = z
+  .object({
+    jql: z.string().trim().min(1, "Укажите JQL").max(20000),
+    aiLabels: labelListSchema,
+    sddLabels: labelListSchema,
+    hgsdlcLabels: labelListSchema,
+  })
+  .strict()
+  .refine(
+    (source) =>
+      source.aiLabels.length +
+        source.sddLabels.length +
+        source.hgsdlcLabels.length >
+      0,
+    "Укажите хотя бы одну AI-метку",
+  );
+export type SourceSettings = z.infer<typeof sourceSettingsSchema>;
+export const defaultSourceSettings: SourceSettings = {
+  jql: "project in (PLAT, APP, DATA) AND issuetype in (Story, Task, Bug)",
+  aiLabels: ["ai-pdlc"],
+  sddLabels: ["FD_SDD"],
+  hgsdlcLabels: ["FD_HGSDLC"],
+};
 export const dashboardInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   filters: filtersSchema,
+  source: sourceSettingsSchema.optional(),
   widgets: z
     .array(widgetSchema)
     .max(30)
@@ -57,7 +85,11 @@ export type Filters = z.infer<typeof filtersSchema>;
 export type DimensionFilters = z.infer<typeof dimensionFiltersSchema>;
 export type Widget = z.infer<typeof widgetSchema>;
 export type DashboardInput = z.infer<typeof dashboardInputSchema>;
-export type Dashboard = DashboardInput & { id: string; updatedAt: string };
+export type Dashboard = DashboardInput & {
+  id: string;
+  updatedAt: string;
+  source: SourceSettings;
+};
 export const emptyDimensions = { team: "", assignee: "", issueType: "" };
 export const defaultFilters: Filters = { ...emptyDimensions, preset: "90d" };
 export const widgetNames = {
@@ -127,6 +159,8 @@ export const drillSchema = z.object({
 });
 export type Drill = z.infer<typeof drillSchema>;
 export type SyncStatus = {
+  dashboardId: string;
+  stale: boolean;
   running: boolean;
   lastSuccess: string | null;
   error: string | null;

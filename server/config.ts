@@ -2,7 +2,12 @@ import "dotenv/config";
 import { DateTime } from "luxon";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { AiLabels } from "../shared/model.ts";
+import {
+  sourceSettingsSchema,
+  type AiLabels,
+  type SourceSettings,
+} from "../shared/model.ts";
+import { labelsFromSource } from "../shared/ai.ts";
 const schema = z.object({
   DATA_MODE: z.enum(["demo", "jira"]).default("demo"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -88,6 +93,51 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       ]),
     )
     .digest("hex");
-  return { ...c, aiLabels, projectTeams, source };
+  const sourceDefaults = sourceSettingsSchema.parse({
+    jql: c.JIRA_JQL,
+    aiLabels: baseLabels,
+    sddLabels: sdd,
+    hgsdlcLabels: hgsdlc,
+  });
+  const connectionKey = createHash("sha256")
+    .update(
+      JSON.stringify([
+        c.DATA_MODE,
+        c.JIRA_URL,
+        c.JIRA_TYPE,
+        c.JIRA_TEAM_FIELD,
+        projectTeams,
+      ]),
+    )
+    .digest("hex");
+  return {
+    ...c,
+    aiLabels,
+    projectTeams,
+    source,
+    sourceDefaults,
+    connectionKey,
+  };
 }
 export type Config = ReturnType<typeof loadConfig>;
+
+export function configForSource(
+  config: Config,
+  settings: SourceSettings,
+): Config {
+  const aiLabels = labelsFromSource(settings);
+  const source = createHash("sha256")
+    .update(
+      JSON.stringify([
+        config.DATA_MODE,
+        config.JIRA_URL,
+        config.JIRA_TYPE,
+        settings.jql,
+        config.JIRA_TEAM_FIELD,
+        config.projectTeams,
+        ...(config.DATA_MODE === "demo" ? [aiLabels] : []),
+      ]),
+    )
+    .digest("hex");
+  return { ...config, JIRA_JQL: settings.jql, aiLabels, source };
+}

@@ -4,6 +4,9 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   defaultDashboard,
+  defaultSourceSettings,
+  sourceSettingsSchema,
+  type SourceSettings,
   dashboardInputSchema,
   type Dashboard,
   type DashboardInput,
@@ -11,13 +14,35 @@ import {
 } from "../shared/model.ts";
 export class Store {
   db: DatabaseSync;
-  constructor(path: string) {
+  private sourceDefaults: SourceSettings;
+  constructor(path: string, defaults: SourceSettings = defaultSourceSettings) {
+    this.sourceDefaults = sourceSettingsSchema.parse(defaults);
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS dashboards (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS issues (source TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(source,id));
-      CREATE TABLE IF NOT EXISTS sync_state (source TEXT PRIMARY KEY, last_success TEXT, error TEXT);`);
+      CREATE TABLE IF NOT EXISTS sync_state (source TEXT PRIMARY KEY, last_success TEXT, error TEXT);
+      CREATE TABLE IF NOT EXISTS dashboard_cache (dashboard_id TEXT PRIMARY KEY, connection_key TEXT NOT NULL, source TEXT NOT NULL);`);
+    // Import legacy environment defaults once, keeping saved dashboard settings authoritative.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const row of this.db
+        .prepare("SELECT id,payload FROM dashboards")
+        .all()) {
+        const payload = JSON.parse(row.payload as string);
+        if (!payload.source) {
+          payload.source = this.sourceDefaults;
+          this.db
+            .prepare("UPDATE dashboards SET payload=? WHERE id=?")
+            .run(JSON.stringify(payload), row.id);
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
     if (!this.db.prepare("SELECT COUNT(*) as n FROM dashboards").get()!.n)
       this.saveDashboard(defaultDashboard());
   }
@@ -25,23 +50,46 @@ export class Store {
     return this.db
       .prepare("SELECT * FROM dashboards ORDER BY rowid")
       .all()
-      .map((r) => ({
-        ...dashboardInputSchema.parse(JSON.parse(r.payload as string)),
-        id: r.id as string,
-        updatedAt: r.updated_at as string,
-      }));
+      .map((r) => {
+        const input = dashboardInputSchema.parse(
+          JSON.parse(r.payload as string),
+        );
+        return {
+          ...input,
+          source: input.source ?? this.sourceDefaults,
+          id: r.id as string,
+          updatedAt: r.updated_at as string,
+        };
+      });
   }
   dashboard(id: string) {
     return this.dashboards().find((d) => d.id === id);
   }
   saveDashboard(input: DashboardInput, id: string = randomUUID()): Dashboard {
     const updatedAt = new Date().toISOString();
+    const source =
+      input.source ?? this.dashboard(id)?.source ?? this.sourceDefaults;
+    const payload = { ...input, source };
     this.db
       .prepare(
         "INSERT INTO dashboards(id,payload,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at",
       )
-      .run(id, JSON.stringify(input), updatedAt);
-    return { ...input, id, updatedAt };
+      .run(id, JSON.stringify(payload), updatedAt);
+    return { ...payload, id, updatedAt };
+  }
+  cachedSource(id: string, connectionKey: string): string | undefined {
+    return this.db
+      .prepare(
+        "SELECT source FROM dashboard_cache WHERE dashboard_id=? AND connection_key=?",
+      )
+      .get(id, connectionKey)?.source as string | undefined;
+  }
+  bindSource(id: string, connectionKey: string, source: string) {
+    this.db
+      .prepare(
+        "INSERT INTO dashboard_cache(dashboard_id,connection_key,source) VALUES(?,?,?) ON CONFLICT(dashboard_id) DO UPDATE SET connection_key=excluded.connection_key,source=excluded.source",
+      )
+      .run(id, connectionKey, source);
   }
   issues(source: string): Issue[] {
     return this.db

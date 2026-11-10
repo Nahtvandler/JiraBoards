@@ -36,6 +36,8 @@ import {
   defaultFilters,
   emptyDimensions,
   newWidget,
+  sourceSettingsSchema,
+  type SourceSettings,
   type AiLabels,
   type AiKind,
   type Dashboard,
@@ -55,6 +57,7 @@ import {
   defaultAiLabels,
   isAi,
   widgetAiKind,
+  labelsFromSource,
 } from "../shared/ai.ts";
 import { api } from "./api.ts";
 import { Charts, pct } from "./Charts.tsx";
@@ -196,7 +199,7 @@ function DialogFrame({
       if (e.key === "Tab") {
         const items = Array.from(
           ref.current?.querySelectorAll<HTMLElement>(
-            'button:not(:disabled), input, select, a[href], [tabindex="0"]',
+            'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]',
           ) ?? [],
         );
         const first = items[0],
@@ -709,12 +712,14 @@ function WidgetEditor({
   );
 }
 function IssueDrawer({
+  dashboardId,
   selection,
   filters,
   zone,
   labels,
   onClose,
 }: {
+  dashboardId: string;
   selection: { widget: Widget; drill: Partial<Drill>; title: string };
   filters: Filters;
   zone: string;
@@ -740,6 +745,7 @@ function IssueDrawer({
         api<typeof result>(
           "/issues",
           {
+            dashboardId,
             filters,
             widget: selection.widget,
             drill: selection.drill,
@@ -762,7 +768,7 @@ function IssueDrawer({
       clearTimeout(timer);
       c.abort();
     };
-  }, [selection, filters, page, search]);
+  }, [dashboardId, selection, filters, page, search]);
   return (
     <DialogFrame title={selection.title} onClose={onClose} wide>
       <div className="drawer-content issue-content">
@@ -909,6 +915,152 @@ function IssueDrawer({
   );
 }
 
+function SourceEditor({
+  source,
+  demo,
+  onSave,
+  onClose,
+}: {
+  source: SourceSettings;
+  demo: boolean;
+  onSave: (source: SourceSettings) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [jql, setJql] = useState(source.jql);
+  const [ai, setAi] = useState(source.aiLabels.join(", "));
+  const [sdd, setSdd] = useState(source.sddLabels.join(", "));
+  const [hgsdlc, setHgsdlc] = useState(source.hgsdlcLabels.join(", "));
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const close = useCallback(() => {
+    if (!busy) onClose();
+  }, [busy, onClose]);
+  const split = (value: string) =>
+    value
+      .split(/[,\n]/)
+      .map((v) => v.trim())
+      .filter(Boolean);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    const parsed = sourceSettingsSchema.safeParse({
+      jql,
+      aiLabels: split(ai),
+      sddLabels: split(sdd),
+      hgsdlcLabels: split(hgsdlc),
+    });
+    if (!parsed.success) {
+      setError(parsed.error.issues[0].message);
+      return;
+    }
+    setBusy(true);
+    try {
+      await onSave(parsed.data);
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <DialogFrame title="Настройки дашборда" onClose={close}>
+      <form className="drawer-content source-editor" onSubmit={save}>
+        <p className="muted">
+          JQL и метки сохраняются для этого дашборда. Адрес Jira и учётные
+          данные задаются в .env на сервере.
+        </p>
+        <label className="field">
+          Базовый JQL
+          <textarea
+            aria-label="Базовый JQL"
+            value={jql}
+            onChange={(e) => setJql(e.target.value)}
+            rows={5}
+            maxLength={20000}
+            required
+            disabled={busy}
+            spellCheck={false}
+          />
+        </label>
+        <div className="info-note">
+          <CircleHelp size={17} />
+          <span>
+            Включите задачи с AI-метками и без них. Не ограничивайте JQL датой
+            создания: иначе потеряются старые задачи, закрытые в выбранном
+            периоде.
+          </span>
+        </div>
+        <div className="divider" />
+        <h3>Метки AI</h3>
+        <p className="muted">
+          Перечислите метки через запятую. Метки SDD и HGSDLC автоматически
+          входят в общий AI-итог; общие метки можно оставить пустыми. Регистр
+          учитывается.
+        </p>
+        <label className="field">
+          Общие AI-метки
+          <input
+            value={ai}
+            onChange={(e) => setAi(e.target.value)}
+            disabled={busy}
+            placeholder="ai-pdlc, other-ai"
+          />
+        </label>
+        <label className="field">
+          SDD — вручную с AI
+          <input
+            value={sdd}
+            onChange={(e) => setSdd(e.target.value)}
+            disabled={busy}
+            placeholder="FD_SDD"
+          />
+        </label>
+        <label className="field">
+          HGSDLC — автономный флоу
+          <input
+            value={hgsdlc}
+            onChange={(e) => setHgsdlc(e.target.value)}
+            disabled={busy}
+            placeholder="FD_HGSDLC"
+          />
+        </label>
+        {demo && (
+          <div className="info-note">
+            <Database size={17} />
+            <span>
+              В демо JQL сохраняется, но к синтетическим задачам не применяется.
+              Проверка и выполнение JQL доступны после подключения Jira.
+            </span>
+          </div>
+        )}
+        {error && (
+          <div className="error-banner" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="drawer-actions">
+          <button
+            className="button"
+            type="button"
+            onClick={close}
+            disabled={busy}
+          >
+            Отмена
+          </button>
+          <button className="button primary" disabled={busy || !jql.trim()}>
+            {busy ? (
+              <LoaderCircle size={16} className="spin" />
+            ) : (
+              <Check size={16} />
+            )}
+            Сохранить и обновить
+          </button>
+        </div>
+      </form>
+    </DialogFrame>
+  );
+}
+
 export default function App() {
   const [dashboards, setDashboards] = useState<Dashboard[]>([]),
     [dashboard, setDashboard] = useState<Dashboard>();
@@ -939,41 +1091,72 @@ export default function App() {
   const [revision, setRevision] = useState(0),
     [initialLoading, setInitialLoading] = useState(true),
     [sidebar, setSidebar] = useState(false);
-  const reportFingerprint = JSON.stringify([
-    dashboard?.filters,
-    dashboard?.widgets,
-  ]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const activeDashboardId = useRef<string | undefined>(undefined);
+  const reportKey = (d: Dashboard) =>
+    JSON.stringify([d.id, d.source, d.filters, d.widgets, revision]);
+  const reportFingerprint = dashboard ? reportKey(dashboard) : "";
   const reportCurrent = reportFor === reportFingerprint;
+  const dashboardLabels = dashboard
+    ? labelsFromSource(dashboard.source)
+    : defaultAiLabels;
+  const sourceFingerprint = JSON.stringify(dashboard?.source);
   const lastSync = useRef<string | null>(null);
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
   const version = useRef(0);
-  const loadMeta = useCallback(async () => {
+  const metaRequest = useRef(0);
+  const loadMeta = useCallback(async (id: string) => {
+    const request = ++metaRequest.current;
+    const query = `?dashboardId=${encodeURIComponent(id)}`;
     const [s, o] = await Promise.all([
-      api<SyncStatus>("/status"),
-      api<Options>("/options"),
+      api<SyncStatus>(`/status${query}`),
+      api<Options>(`/options${query}`),
     ]);
+    if (activeDashboardId.current !== id || request !== metaRequest.current)
+      return s;
     setStatus(s);
     setOptions(o);
-    if (s.lastSuccess !== lastSync.current) {
-      lastSync.current = s.lastSuccess;
+    const syncVersion = JSON.stringify([id, s.lastSuccess, s.stale]);
+    if (syncVersion !== lastSync.current) {
+      lastSync.current = syncVersion;
       setRevision((r) => r + 1);
     }
     return s;
   }, []);
+  const activate = (d: Dashboard) => {
+    activeDashboardId.current = d.id;
+    lastSync.current = null;
+    setDashboard(d);
+    setStatus(undefined);
+    setOptions({ teams: [], assignees: [], issueTypes: [] });
+    setReport(undefined);
+  };
   useEffect(() => {
-    Promise.all([api<Dashboard[]>("/dashboards"), loadMeta()])
-      .then(([ds]) => {
+    api<Dashboard[]>("/dashboards")
+      .then((ds) => {
         setDashboards(ds);
         const id = localStorage.getItem("ai-pdlc-dashboard");
-        setDashboard(ds.find((d) => d.id === id) ?? ds[0]);
+        const selected = ds.find((d) => d.id === id) ?? ds[0];
+        if (selected) activate(selected);
       })
       .catch((e) => setError(e.message))
       .finally(() => setInitialLoading(false));
+  }, []);
+  useEffect(() => {
+    const id = dashboard?.id;
+    if (!id) return;
+    let cancelled = false;
+    void loadMeta(id).catch((e) => {
+      if (!cancelled) setError(e.message);
+    });
     const timer = setInterval(() => {
-      loadMeta().catch(() => {});
-    }, 15000);
-    return () => clearInterval(timer);
-  }, [loadMeta]);
+      void loadMeta(id).catch(() => {});
+    }, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [dashboard?.id, sourceFingerprint, loadMeta]);
   useEffect(() => {
     if (!dashboard) return;
     const c = new AbortController();
@@ -982,15 +1165,17 @@ export default function App() {
       () =>
         api<Report>(
           "/report",
-          { filters: dashboard.filters, widgets: dashboard.widgets },
+          {
+            dashboardId: dashboard.id,
+            filters: dashboard.filters,
+            widgets: dashboard.widgets,
+          },
           "POST",
           c.signal,
         )
           .then((r) => {
             setReport(r);
-            setReportFor(
-              JSON.stringify([dashboard.filters, dashboard.widgets]),
-            );
+            setReportFor(reportKey(dashboard));
           })
           .catch((e) => {
             if (e.name !== "AbortError") setReportError(e.message);
@@ -1053,18 +1238,19 @@ export default function App() {
       );
       return;
     }
-    setDashboard(d);
-    setReport(undefined);
+    activate(d);
     setEdit(false);
     setSidebar(false);
     localStorage.setItem("ai-pdlc-dashboard", d.id);
   };
   const syncNow = async () => {
+    if (!dashboard) return;
+    const id = dashboard.id;
     setRefreshing(true);
     setError("");
     try {
-      setStatus(await api<SyncStatus>("/sync", {}));
-      await loadMeta();
+      await api<SyncStatus>("/sync", { dashboardId: id });
+      await loadMeta(id);
       setRevision((r) => r + 1);
     } catch (e) {
       setError((e as Error).message);
@@ -1093,6 +1279,7 @@ export default function App() {
       else {
         const created = await api<Dashboard>("/dashboards", {
           name: name.trim(),
+          source: dashboard.source,
           filters: nameModal === "new" ? defaultFilters : dashboard.filters,
           widgets:
             nameModal === "new"
@@ -1103,8 +1290,7 @@ export default function App() {
                 })),
         });
         setDashboards((ds) => [...ds, created]);
-        setDashboard(created);
-        setReport(undefined);
+        activate(created);
         setEdit(true);
         setDirty(false);
         localStorage.setItem("ai-pdlc-dashboard", created.id);
@@ -1116,6 +1302,27 @@ export default function App() {
       setNameBusy(false);
     }
   };
+  const saveSource = async (source: SourceSettings) => {
+    if (!dashboard) return;
+    await saveQueue.current;
+    const saved = await api<Dashboard>(
+      `/dashboards/${dashboard.id}`,
+      { ...dashboard, source },
+      "PUT",
+    );
+    ++version.current;
+    setDashboard(saved);
+    setDashboards((ds) => ds.map((d) => (d.id === saved.id ? saved : d)));
+    setDirty(false);
+    setSaving(false);
+    setError("");
+    setSettingsOpen(false);
+    setReport(undefined);
+    lastSync.current = null;
+    await loadMeta(saved.id).catch((e) => setError(e.message));
+    setRevision((r) => r + 1);
+  };
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const closeSelection = useCallback(() => setSelection(undefined), []);
   const closeEditor = useCallback(() => setEditing(undefined), []);
   const closeCatalog = useCallback(() => setCatalog(false), []);
@@ -1249,6 +1456,15 @@ export default function App() {
             </div>
             <div className="heading-actions">
               <button
+                className="button source-settings-button"
+                onClick={() => setSettingsOpen(true)}
+                disabled={!dashboard || dirty}
+                aria-label="Настройки дашборда"
+              >
+                <Settings2 size={16} />
+                Настройки
+              </button>
+              <button
                 className="button icon-only"
                 title="Дублировать дашборд"
                 aria-label="Дублировать дашборд"
@@ -1327,6 +1543,19 @@ export default function App() {
               <button className="text-button" onClick={() => void syncNow()}>
                 Повторить
               </button>
+            </div>
+          )}
+          {status?.stale && (
+            <div className="error-banner" role="status">
+              <Database size={17} />
+              <div>
+                Новый JQL ещё не загружен.
+                <small>
+                  Показаны последние успешные данные этого дашборда по
+                  предыдущему JQL. После успешной синхронизации выборка
+                  обновится.
+                </small>
+              </div>
             </div>
           )}
           {dashboard && (
@@ -1428,10 +1657,7 @@ export default function App() {
                   <span className="status-separator">·</span>По закрытым задачам
                 </span>
                 <span className="label-caption">
-                  Метки{" "}
-                  <code>
-                    {(status?.aiLabels ?? defaultAiLabels).ai.join(", ")}
-                  </code>
+                  Метки <code>{dashboardLabels.ai.join(", ")}</code>
                 </span>
               </div>
               {edit && (
@@ -1592,6 +1818,14 @@ export default function App() {
           </div>
         </DialogFrame>
       )}
+      {settingsOpen && dashboard && (
+        <SourceEditor
+          source={dashboard.source}
+          demo={status?.mode !== "jira"}
+          onSave={saveSource}
+          onClose={closeSettings}
+        />
+      )}
       {editing && (
         <WidgetEditor
           widget={editing}
@@ -1605,10 +1839,11 @@ export default function App() {
       )}
       {selection && dashboard && (
         <IssueDrawer
+          dashboardId={dashboard.id}
           selection={selection}
           filters={dashboard.filters}
           zone={status?.timezone ?? "Europe/Moscow"}
-          labels={status?.aiLabels ?? defaultAiLabels}
+          labels={dashboardLabels}
           onClose={closeSelection}
         />
       )}

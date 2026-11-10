@@ -9,7 +9,7 @@ import { defaultDashboard, type Issue } from "../shared/model.ts";
 
 test("HTTP API: reports, drill-down, filters, dashboard CRUD and validation", async () => {
   const config = loadConfig({});
-  const store = new Store(":memory:");
+  const store = new Store(":memory:", config.sourceDefaults);
   const issues: Issue[] = Array.from({ length: 40 }, (_, i) => ({
     id: String(i),
     key: `TEST-${i}`,

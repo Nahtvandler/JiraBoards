@@ -262,7 +262,7 @@ test("CSV labels support aliases, whitespace, duplicates, additional AI and lega
 });
 
 test("old persisted dashboards receive default AI method, new method persists", () => {
-  const store = new Store(":memory:");
+  const store = new Store(":memory:", config.sourceDefaults);
   try {
     const old = defaultDashboard();
     const payload = JSON.parse(JSON.stringify(old));
@@ -305,7 +305,7 @@ test("demo contains SDD, autonomous, overlapping and non-AI tasks", () => {
 });
 
 test("HTTP API: union, both method selections, flow scope and persisted settings", async () => {
-  const store = new Store(":memory:");
+  const store = new Store(":memory:", config.sourceDefaults);
   store.success(config.source, issues);
   const sync = new SyncService(store, config);
   const server = createApp(store, config, sync).listen(0, "127.0.0.1");
