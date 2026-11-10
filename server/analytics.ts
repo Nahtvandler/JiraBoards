@@ -12,6 +12,7 @@ import type {
   WidgetReport,
 } from "../shared/model.ts";
 import { isAi, widgetAiKind } from "../shared/ai.ts";
+import { tableGroups } from "../shared/table.ts";
 
 export function range(
   filters: Filters,
@@ -98,16 +99,16 @@ export function reportWidget(
   const aiKind = widgetAiKind(widget);
   const closed = selected.filter((i) => inPeriod(i.resolved, from, to, zone));
   const created = selected.filter((i) => inPeriod(i.created, from, to, zone));
-  const groups = [...new Set(closed.map((i) => i[widget.groupBy]))]
-    .map((name) => ({
+  const groups = [...new Set(closed.map((i) => i[widget.groupBy]))].map(
+    (name) => ({
       name,
       ...count(
         closed.filter((i) => i[widget.groupBy] === name),
         labels,
         aiKind,
       ),
-    }))
-    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, "ru"));
+    }),
+  );
   const buckets: Bucket[] = [];
   let cursor = DateTime.fromISO(from, { zone }).startOf(widget.interval);
   const end = DateTime.fromISO(to, { zone });
@@ -146,7 +147,12 @@ export function reportWidget(
       hgsdlc: count(closed, labels, "hgsdlc"),
     },
     buckets,
-    groups,
+    groups:
+      widget.type === "table"
+        ? tableGroups(groups, widget)
+        : groups.sort(
+            (a, b) => b.total - a.total || a.name.localeCompare(b.name, "ru"),
+          ),
     created: created.length,
   };
 }

@@ -36,6 +36,9 @@ export const widgetSchema = z.object({
   interval: z.enum(["week", "month"]).default("week"),
   scope: z.enum(["all", "ai", "sdd", "hgsdlc"]).default("all"),
   aiKind: aiKindSchema.default("ai"),
+  hideZeroRows: z.boolean().default(false),
+  sortBy: z.enum(["name", "ai", "total", "coverage"]).default("total"),
+  sortDirection: z.enum(["asc", "desc"]).default("desc"),
   filters: dimensionFiltersSchema.default({
     team: "",
     assignee: "",
@@ -108,6 +111,9 @@ export function newWidget(type: Widget["type"], id: string): Widget {
     interval: "week",
     scope: "all",
     aiKind: "ai",
+    hideZeroRows: false,
+    sortBy: "total",
+    sortDirection: "desc",
     filters: { ...emptyDimensions },
   };
 }

@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { aiKindNames, labelsFromSource, widgetAiKind } from "../shared/ai.ts";
+import { tableColumnName } from "../shared/table.ts";
 import type {
   Bucket,
   Dashboard,
@@ -130,9 +131,7 @@ function Chart({
                   stroke="#3566eb"
                   strokeWidth={2}
                 />
-                <title>
-                  {b.label}: {percent(b.coverage)} · {b.ai} / {b.total}
-                </title>
+                <title>{`${b.label}: ${percent(b.coverage)} · ${b.ai} / ${b.total}`}</title>
                 {buckets.length <= 9 && (
                   <text x={x(i)} y={y(b.coverage) - 9} textAnchor="middle">
                     {percent(b.coverage)}
@@ -155,10 +154,7 @@ function Chart({
                   rx={2}
                   fill={j ? "#3566eb" : "#b8cafb"}
                 />
-                <title>
-                  {b.label}: {kind === "created" ? "Заведено" : "Закрыто"}{" "}
-                  {b[kind]}
-                </title>
+                <title>{`${b.label}: ${kind === "created" ? "Заведено" : "Закрыто"} ${b[kind]}`}</title>
                 {buckets.length <= 9 && (
                   <text
                     x={x(i) + (j ? barWidth / 2 + 1.5 : -barWidth / 2 - 1.5)}
@@ -213,6 +209,12 @@ function WidgetSection({
                 ? ` · По ${widget.interval === "week" ? "неделям" : "месяцам"}`
                 : " · Закрытые задачи"}
             {filters && ` · Дополнительно: ${filters}`}
+            {widget.type === "table" && (
+              <>
+                {widget.hideZeroRows && ` · Строки с 0 ${aiName} скрыты`}
+                {` · Сортировка: ${tableColumnName(widget, widget.sortBy, aiName)}, по ${widget.sortDirection === "asc" ? "возрастанию" : "убыванию"}`}
+              </>
+            )}
           </p>
         </div>
       </div>
@@ -264,7 +266,11 @@ function WidgetSection({
             </tbody>
           </table>
         ) : (
-          <div className="empty">За выбранный период нет закрытых задач</div>
+          <div className="empty">
+            {widget.hideZeroRows
+              ? `За выбранный период нет закрытых задач · ${aiName}. Строки с нулевым покрытием скрыты.`
+              : "За выбранный период нет закрытых задач"}
+          </div>
         )
       ) : (
         <>

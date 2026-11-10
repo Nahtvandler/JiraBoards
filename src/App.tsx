@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   ArrowUpRight,
   BarChart3,
   CalendarDays,
@@ -63,6 +64,7 @@ import {
   labelsFromSource,
 } from "../shared/ai.ts";
 import { createMetadataLoader, metadataPollDelay } from "./metadata.ts";
+import { tableColumnName } from "../shared/table.ts";
 import { api } from "./api.ts";
 import { Charts, pct } from "./Charts.tsx";
 
@@ -261,6 +263,59 @@ function DialogFrame({
     </div>
   );
 }
+function TableSortHeader({
+  widget,
+  column,
+  onSort,
+}: {
+  widget: Widget;
+  column: Widget["sortBy"];
+  onSort: (column: Widget["sortBy"]) => void;
+}) {
+  const active = widget.sortBy === column;
+  const nextDirection = active
+    ? widget.sortDirection === "asc"
+      ? "desc"
+      : "asc"
+    : column === "name"
+      ? "asc"
+      : "desc";
+  const label = tableColumnName(
+    widget,
+    column,
+    aiKindNames[widgetAiKind(widget)],
+  );
+  const title = `${label}: сортировать по ${nextDirection === "asc" ? "возрастанию" : "убыванию"}`;
+  return (
+    <th
+      aria-sort={
+        active
+          ? widget.sortDirection === "asc"
+            ? "ascending"
+            : "descending"
+          : "none"
+      }
+    >
+      <button
+        className={`table-sort ${active ? "active" : ""}`}
+        title={title}
+        aria-label={title}
+        onClick={() => onSort(column)}
+      >
+        {label}
+        {active ? (
+          widget.sortDirection === "asc" ? (
+            <ArrowUp size={12} aria-hidden="true" />
+          ) : (
+            <ArrowDown size={12} aria-hidden="true" />
+          )
+        ) : (
+          <ArrowUpDown size={12} aria-hidden="true" />
+        )}
+      </button>
+    </th>
+  );
+}
 function WidgetCard({
   widget,
   data,
@@ -274,6 +329,7 @@ function WidgetCard({
   onDrill,
   onScope,
   onKind,
+  onSort,
 }: {
   widget: Widget;
   data?: WidgetReport;
@@ -287,6 +343,7 @@ function WidgetCard({
   onDrill: (drill: Partial<Drill>, title: string) => void;
   onScope: (scope: Widget["scope"]) => void;
   onKind: (kind: AiKind) => void;
+  onSort: (column: Widget["sortBy"]) => void;
 }) {
   const Icon = icons[widget.type];
   const hasFilter = Object.values(widget.filters).some(Boolean);
@@ -389,13 +446,13 @@ function WidgetCard({
           ))}
         </select>
       </div>
-      {!data ? (
+      {!data && widget.type !== "table" ? (
         <div className="widget-loading">
           <LoaderCircle className="spin" size={22} /> Загружаем данные
         </div>
       ) : (
         <>
-          {widget.type === "kpi" && (
+          {data && widget.type === "kpi" && (
             <div className="kpi">
               <button
                 className="kpi-value"
@@ -461,7 +518,7 @@ function WidgetCard({
               </div>
             </div>
           )}
-          {(widget.type === "coverage" || widget.type === "flow") && (
+          {data && (widget.type === "coverage" || widget.type === "flow") && (
             <>
               {widget.type === "flow" && (
                 <div className="chart-legend">
@@ -502,93 +559,113 @@ function WidgetCard({
           )}
           {widget.type === "table" && (
             <>
-              {data.groups.length ? (
-                <div className="table-scroll group-table">
-                  <table>
-                    <thead>
+              <div className="table-scroll group-table">
+                <table aria-busy={!data}>
+                  <thead>
+                    <tr>
+                      {(["name", "ai", "total", "coverage"] as const).map(
+                        (column) => (
+                          <TableSortHeader
+                            key={column}
+                            widget={widget}
+                            column={column}
+                            onSort={onSort}
+                          />
+                        ),
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {!data && (
                       <tr>
-                        <th>
-                          {widget.groupBy === "team"
-                            ? "Команда"
-                            : "Исполнитель"}
-                        </th>
-                        <th>{aiName}</th>
-                        <th>Всего</th>
-                        <th>Покрытие</th>
+                        <td colSpan={4}>
+                          <div className="widget-loading" role="status">
+                            <LoaderCircle className="spin" size={22} />
+                            Загружаем данные
+                          </div>
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {data.groups.map((g, i) => (
-                        <tr key={g.name}>
-                          <td>
-                            <button
-                              className="group-name"
-                              onClick={() => onDrill({ group: g.name }, g.name)}
-                            >
-                              <span className={`avatar tone-${i % 3}`}>
-                                {g.name
-                                  .split(" ")
-                                  .slice(0, 2)
-                                  .map((s) => s[0])
-                                  .join("")}
-                              </span>
-                              <span>{g.name}</span>
-                            </button>
-                          </td>
-                          <td>
-                            <button
-                              className="number-link"
-                              aria-label={`${g.name}: ${g.ai} задач · ${aiName}`}
-                              onClick={() =>
-                                onDrill(
-                                  { group: g.name, aiOnly: true },
-                                  `${g.name} · ${aiName}`,
-                                )
-                              }
-                            >
-                              {g.ai}
-                            </button>
-                          </td>
-                          <td>
-                            <button
-                              className="number-link neutral"
-                              aria-label={`${g.name}: всего ${g.total}`}
-                              onClick={() => onDrill({ group: g.name }, g.name)}
-                            >
-                              {g.total}
-                            </button>
-                          </td>
-                          <td>
-                            <button
-                              className="table-percent"
-                              onClick={() =>
-                                onDrill(
-                                  { group: g.name, aiOnly: true },
-                                  `${g.name} · ${aiName}`,
-                                )
-                              }
-                            >
-                              {pct(g.coverage)}
-                              <span className="mini-track">
-                                <i style={{ width: `${g.coverage ?? 0}%` }} />
-                              </span>
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
+                    )}
+                    {data?.groups.map((g, i) => (
+                      <tr key={g.name}>
+                        <td>
+                          <button
+                            className="group-name"
+                            onClick={() => onDrill({ group: g.name }, g.name)}
+                          >
+                            <span className={`avatar tone-${i % 3}`}>
+                              {g.name
+                                .split(" ")
+                                .slice(0, 2)
+                                .map((s) => s[0])
+                                .join("")}
+                            </span>
+                            <span>{g.name}</span>
+                          </button>
+                        </td>
+                        <td>
+                          <button
+                            className="number-link"
+                            aria-label={`${g.name}: ${g.ai} задач · ${aiName}`}
+                            onClick={() =>
+                              onDrill(
+                                { group: g.name, aiOnly: true },
+                                `${g.name} · ${aiName}`,
+                              )
+                            }
+                          >
+                            {g.ai}
+                          </button>
+                        </td>
+                        <td>
+                          <button
+                            className="number-link neutral"
+                            aria-label={`${g.name}: всего ${g.total}`}
+                            onClick={() => onDrill({ group: g.name }, g.name)}
+                          >
+                            {g.total}
+                          </button>
+                        </td>
+                        <td>
+                          <button
+                            className="table-percent"
+                            onClick={() =>
+                              onDrill(
+                                { group: g.name, aiOnly: true },
+                                `${g.name} · ${aiName}`,
+                              )
+                            }
+                          >
+                            {pct(g.coverage)}
+                            <span className="mini-track">
+                              <i style={{ width: `${g.coverage ?? 0}%` }} />
+                            </span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {data && !data.groups.length && (
                 <div className="empty-chart">
                   <Table2 size={24} />
-                  <strong>Нет закрытых задач</strong>
-                  <span>Измените период или сбросьте фильтры</span>
+                  <strong>
+                    {widget.hideZeroRows
+                      ? `Нет закрытых задач · ${aiName}`
+                      : "Нет закрытых задач"}
+                  </strong>
+                  <span>
+                    {widget.hideZeroRows
+                      ? "Измените фильтры или включите нулевые строки в настройках виджета"
+                      : "Измените период или сбросьте фильтры"}
+                  </span>
                 </div>
               )}
               <div className="table-footer">
                 Текущие {widget.groupBy === "team" ? "команды" : "исполнители"}{" "}
                 · по закрытым задачам
+                {widget.hideZeroRows && ` · строки с 0 ${aiName} скрыты`}
               </div>
             </>
           )}
@@ -679,6 +756,69 @@ function WidgetEditor({
             <option value="hgsdlc">HGSDLC — автономный флоу</option>
           </select>
         </label>
+        {value.type === "table" && (
+          <>
+            <div className="divider" />
+            <h3>Отображение таблицы</h3>
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                checked={value.hideZeroRows}
+                onChange={(e) =>
+                  setValue({ ...value, hideZeroRows: e.target.checked })
+                }
+              />
+              <span>Скрывать строки с 0 AI-задач</span>
+            </label>
+            <p className="muted table-settings-note">
+              Учитывается выбранный метод: {aiKindNames[value.aiKind]}. Расчёт
+              покрытия использует все закрытые задачи выбранной команды или
+              исполнителя.
+            </p>
+            <label className="field">
+              Сортировка
+              <select
+                value={value.sortBy}
+                onChange={(e) =>
+                  setValue({
+                    ...value,
+                    sortBy: e.target.value as Widget["sortBy"],
+                  })
+                }
+              >
+                {(["name", "ai", "total", "coverage"] as const).map(
+                  (column) => (
+                    <option key={column} value={column}>
+                      {tableColumnName(
+                        value,
+                        column,
+                        aiKindNames[value.aiKind],
+                      )}
+                    </option>
+                  ),
+                )}
+              </select>
+            </label>
+            <label className="field">
+              Порядок
+              <select
+                value={value.sortDirection}
+                onChange={(e) =>
+                  setValue({
+                    ...value,
+                    sortDirection: e.target.value as Widget["sortDirection"],
+                  })
+                }
+              >
+                <option value="asc">По возрастанию</option>
+                <option value="desc">По убыванию</option>
+              </select>
+            </label>
+            <p className="muted table-settings-note">
+              Порядок также можно менять нажатием на заголовки колонок таблицы.
+            </p>
+          </>
+        )}
         <div className="divider" />
         <h3>Дополнительные фильтры</h3>
         <p className="muted">
@@ -1904,6 +2044,20 @@ export default function App() {
                       }
                       onScope={(scope) => updateWidget({ ...w, scope })}
                       onKind={(aiKind) => updateWidget({ ...w, aiKind })}
+                      onSort={(sortBy) =>
+                        updateWidget({
+                          ...w,
+                          sortBy,
+                          sortDirection:
+                            w.sortBy === sortBy
+                              ? w.sortDirection === "asc"
+                                ? "desc"
+                                : "asc"
+                              : sortBy === "name"
+                                ? "asc"
+                                : "desc",
+                        })
+                      }
                     />
                   ))}
                 </div>
