@@ -1,0 +1,137 @@
+import { z } from "zod";
+
+export type Issue = {
+  id: string;
+  key: string;
+  summary: string;
+  project: string;
+  type: string;
+  team: string;
+  assignee: string;
+  labels: string[];
+  created: string;
+  resolved: string | null;
+  status: string;
+  url: string;
+};
+export const dimensionFiltersSchema = z.object({
+  team: z.string().max(300).default(""),
+  assignee: z.string().max(300).default(""),
+  issueType: z.string().max(300).default(""),
+});
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+export const filtersSchema = dimensionFiltersSchema.extend({
+  preset: z.enum(["30d", "90d", "month", "year", "custom"]).default("90d"),
+  from: date.optional(),
+  to: date.optional(),
+});
+export const widgetSchema = z.object({
+  id: z.string().min(1).max(100),
+  type: z.enum(["kpi", "coverage", "table", "flow"]),
+  title: z.string().trim().min(1).max(100),
+  groupBy: z.enum(["team", "assignee"]).default("team"),
+  interval: z.enum(["week", "month"]).default("week"),
+  scope: z.enum(["all", "ai"]).default("all"),
+  filters: dimensionFiltersSchema.default({
+    team: "",
+    assignee: "",
+    issueType: "",
+  }),
+});
+export const dashboardInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  filters: filtersSchema,
+  widgets: z
+    .array(widgetSchema)
+    .max(30)
+    .refine(
+      (widgets) => new Set(widgets.map((w) => w.id)).size === widgets.length,
+      "ID виджетов должны быть уникальными",
+    ),
+});
+export type Filters = z.infer<typeof filtersSchema>;
+export type DimensionFilters = z.infer<typeof dimensionFiltersSchema>;
+export type Widget = z.infer<typeof widgetSchema>;
+export type DashboardInput = z.infer<typeof dashboardInputSchema>;
+export type Dashboard = DashboardInput & { id: string; updatedAt: string };
+export const emptyDimensions = { team: "", assignee: "", issueType: "" };
+export const defaultFilters: Filters = { ...emptyDimensions, preset: "90d" };
+export const widgetNames = {
+  kpi: "Покрытие AI PDLC",
+  coverage: "Динамика покрытия",
+  table: "Покрытие по командам",
+  flow: "Заведено / Закрыто",
+};
+export function newWidget(type: Widget["type"], id: string): Widget {
+  return {
+    id,
+    type,
+    title: widgetNames[type],
+    groupBy: "team",
+    interval: "week",
+    scope: "all",
+    filters: { ...emptyDimensions },
+  };
+}
+export function defaultDashboard(): DashboardInput {
+  return {
+    name: "Обзор внедрения",
+    filters: { ...defaultFilters },
+    widgets: [
+      newWidget("kpi", "coverage-kpi"),
+      newWidget("coverage", "coverage-trend"),
+      newWidget("flow", "flow-chart"),
+      newWidget("table", "teams"),
+      {
+        ...newWidget("table", "people"),
+        title: "Покрытие по исполнителям",
+        groupBy: "assignee",
+      },
+    ],
+  };
+}
+export type Counts = { ai: number; total: number; coverage: number | null };
+export type Bucket = Counts & {
+  key: string;
+  end: string;
+  label: string;
+  created: number;
+  closed: number;
+};
+export type Group = Counts & { name: string };
+export type WidgetReport = {
+  id: string;
+  counts: Counts;
+  buckets: Bucket[];
+  groups: Group[];
+  created: number;
+};
+export type Report = {
+  from: string;
+  to: string;
+  timezone: string;
+  widgets: WidgetReport[];
+};
+export const drillSchema = z.object({
+  kind: z.enum(["closed", "created"]).default("closed"),
+  aiOnly: z.boolean().default(false),
+  bucket: date.optional(),
+  group: z.string().max(300).optional(),
+});
+export type Drill = z.infer<typeof drillSchema>;
+export type SyncStatus = {
+  running: boolean;
+  lastSuccess: string | null;
+  error: string | null;
+  count: number;
+  mode: "demo" | "jira";
+  intervalMinutes: number;
+  timezone: string;
+  aiLabel: string;
+  jiraUrl: string | null;
+};
+export type Options = {
+  teams: string[];
+  assignees: string[];
+  issueTypes: string[];
+};

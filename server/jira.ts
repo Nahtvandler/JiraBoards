@@ -1,0 +1,180 @@
+import { DateTime } from "luxon";
+import type { Config } from "./config.ts";
+import type { Issue } from "../shared/model.ts";
+
+type JiraIssue = { id: string; key: string; fields: Record<string, unknown> };
+const textValue = (value: unknown): string | null => {
+  if (typeof value === "string") return value.trim() || null;
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return (
+      textValue(obj.name) ??
+      textValue(obj.value) ??
+      textValue(obj.displayName) ??
+      (obj.team ? textValue(obj.team) : null)
+    );
+  }
+  return null;
+};
+const timestamp = (value: unknown): string | null =>
+  typeof value === "string" && DateTime.fromISO(value).isValid
+    ? DateTime.fromISO(value).toUTC().toISO()
+    : null;
+export function normalizeIssue(raw: JiraIssue, config: Config): Issue {
+  const f = raw.fields;
+  const project = f.project as { key?: string } | undefined;
+  const assignee = f.assignee as {
+    accountId?: string;
+    name?: string;
+    displayName?: string;
+  } | null;
+  const created = timestamp(f.created);
+  if (!raw.id || !raw.key || !created)
+    throw new Error(
+      "Jira вернула задачу без ID, ключа или корректной даты создания.",
+    );
+  if (f.resolutiondate && !timestamp(f.resolutiondate))
+    throw new Error("Jira вернула некорректную дату закрытия.");
+  return {
+    id: String(raw.id),
+    key: raw.key,
+    summary: textValue(f.summary) ?? raw.key,
+    project: project?.key ?? "",
+    type: textValue(f.issuetype) ?? "Без типа",
+    team:
+      (config.JIRA_TEAM_FIELD ? textValue(f[config.JIRA_TEAM_FIELD]) : null) ??
+      config.projectTeams[project?.key ?? ""] ??
+      "Без команды",
+    // Keep identities distinct even when display names coincide.
+    assignee: assignee
+      ? `${assignee.displayName ?? "Исполнитель"} · ${assignee.accountId ?? assignee.name ?? "unknown"}`
+      : "Без исполнителя",
+    labels: Array.isArray(f.labels)
+      ? f.labels.filter((x): x is string => typeof x === "string")
+      : [],
+    created,
+    resolved: timestamp(f.resolutiondate),
+    status: textValue(f.status) ?? "Без статуса",
+    url: `${config.JIRA_URL}/browse/${encodeURIComponent(raw.key)}`,
+  };
+}
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export async function fetchJira(
+  config: Config,
+  fetcher: typeof fetch = fetch,
+): Promise<Issue[]> {
+  const fields = [
+    "summary",
+    "project",
+    "issuetype",
+    "assignee",
+    "labels",
+    "created",
+    "resolutiondate",
+    "status",
+    ...(config.JIRA_TEAM_FIELD ? [config.JIRA_TEAM_FIELD] : []),
+  ];
+  const authorization =
+    config.JIRA_TYPE === "cloud"
+      ? `Basic ${Buffer.from(`${config.JIRA_EMAIL}:${config.JIRA_TOKEN}`).toString("base64")}`
+      : `Bearer ${config.JIRA_TOKEN}`;
+  const path =
+    config.JIRA_TYPE === "cloud"
+      ? "/rest/api/3/search/jql"
+      : "/rest/api/2/search";
+  const issues = new Map<string, Issue>();
+  let startAt = 0,
+    nextPageToken: string | undefined;
+  const seenTokens = new Set<string>();
+  for (let page = 0; page < 10000; page++) {
+    const payload = {
+      jql: config.JIRA_JQL,
+      fields,
+      maxResults: 100,
+      ...(config.JIRA_TYPE === "cloud"
+        ? nextPageToken
+          ? { nextPageToken }
+          : {}
+        : { startAt }),
+    };
+    let response: Response | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        response = await fetcher(`${config.JIRA_URL}${path}`, {
+          method: "POST",
+          redirect: "error",
+          headers: {
+            Authorization: authorization,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(30000),
+        });
+      } catch {
+        if (attempt < 2) {
+          await pause(500 * 2 ** attempt);
+          continue;
+        }
+        throw new Error("Jira недоступна: проверьте адрес, сеть и TLS.");
+      }
+      if (response.ok) break;
+      if ((response.status === 429 || response.status >= 500) && attempt < 2) {
+        const retry = response.headers.get("retry-after");
+        const delay = retry
+          ? /^\d+$/.test(retry)
+            ? Number(retry) * 1000
+            : Date.parse(retry) - Date.now()
+          : 1000 * 2 ** attempt;
+        await response.body?.cancel();
+        await pause(
+          Math.min(30000, Math.max(0, Number.isFinite(delay) ? delay : 1000)),
+        );
+      } else
+        throw new Error(
+          `Ошибка Jira HTTP ${response.status}. Проверьте доступ и JQL. Последние успешные данные сохранены.`,
+        );
+    }
+    if (!response?.ok)
+      throw new Error("Jira не ответила после повторных попыток.");
+    let data: {
+      issues?: JiraIssue[];
+      total?: number;
+      isLast?: boolean;
+      nextPageToken?: string;
+    };
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error("Jira вернула некорректный JSON.");
+    }
+    if (!data || typeof data !== "object")
+      throw new Error("Некорректный ответ Jira.");
+    if (!Array.isArray(data.issues))
+      throw new Error("Некорректный ответ Jira: отсутствует список задач.");
+    for (const raw of data.issues) {
+      const issue = normalizeIssue(raw, config);
+      issues.set(issue.id, issue);
+    }
+    if (config.JIRA_TYPE === "cloud") {
+      if (data.isLast === true) return [...issues.values()];
+      if (!data.nextPageToken) {
+        if (data.isLast === false)
+          throw new Error("Jira не вернула токен следующей страницы.");
+        return [...issues.values()];
+      }
+      if (seenTokens.has(data.nextPageToken))
+        throw new Error("Jira повторила токен страницы.");
+      seenTokens.add(data.nextPageToken);
+      nextPageToken = data.nextPageToken;
+    } else {
+      if (typeof data.total !== "number" || data.total < 0)
+        throw new Error("Jira не вернула число задач.");
+      startAt += data.issues.length;
+      if (startAt >= data.total) return [...issues.values()];
+      if (!data.issues.length)
+        throw new Error("Jira вернула пустую страницу до конца выборки.");
+    }
+  }
+  throw new Error("Превышен лимит страниц Jira. Сузьте базовый JQL.");
+}

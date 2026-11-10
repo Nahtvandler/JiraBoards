@@ -1,0 +1,1594 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
+  BarChart3,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  Copy,
+  Database,
+  GripVertical,
+  Layers3,
+  LayoutDashboard,
+  LineChart,
+  LoaderCircle,
+  PanelLeftClose,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings2,
+  SlidersHorizontal,
+  Sparkles,
+  Table2,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import {
+  defaultFilters,
+  emptyDimensions,
+  newWidget,
+  type Dashboard,
+  type DimensionFilters,
+  type Drill,
+  type Filters,
+  type Issue,
+  type Options,
+  type Report,
+  type SyncStatus,
+  type Widget,
+  type WidgetReport,
+} from "../shared/model.ts";
+import { api } from "./api.ts";
+import { Charts, pct } from "./Charts.tsx";
+
+const icons: Record<Widget["type"], LucideIcon> = {
+  kpi: Sparkles,
+  coverage: LineChart,
+  flow: BarChart3,
+  table: Table2,
+};
+const kinds: { type: Widget["type"]; title: string; desc: string }[] = [
+  {
+    type: "kpi",
+    title: "KPI покрытия",
+    desc: "Доля AI PDLC и число закрытых задач",
+  },
+  {
+    type: "coverage",
+    title: "Тренд покрытия",
+    desc: "Динамика доли по неделям или месяцам",
+  },
+  {
+    type: "table",
+    title: "Таблица",
+    desc: "Сравнение команд или исполнителей",
+  },
+  {
+    type: "flow",
+    title: "Заведено / Закрыто",
+    desc: "Поток всех задач или только AI PDLC",
+  },
+];
+const presets = [
+  { value: "30d", label: "30 дней" },
+  { value: "90d", label: "90 дней" },
+  { value: "month", label: "Этот месяц" },
+  { value: "year", label: "Этот год" },
+  { value: "custom", label: "Свой период" },
+];
+const formatDate = (v: string | null, zone: string, time = false) =>
+  v
+    ? new Intl.DateTimeFormat("ru", {
+        timeZone: zone,
+        day: "2-digit",
+        month: "short",
+        ...(time
+          ? { hour: "2-digit", minute: "2-digit" }
+          : { year: "numeric" }),
+      }).format(new Date(v))
+    : "—";
+function Select({
+  label,
+  value,
+  options,
+  onChange,
+  all,
+}: {
+  label: string;
+  value: string;
+  options: string[];
+  onChange: (v: string) => void;
+  all: string;
+}) {
+  return (
+    <label className="select-label">
+      <span>{label}</span>
+      <span className="select-wrap">
+        <select
+          aria-label={label}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        >
+          <option value="">{all}</option>
+          {options.map((o) => (
+            <option key={o}>{o}</option>
+          ))}
+        </select>
+        <ChevronDown size={14} />
+      </span>
+    </label>
+  );
+}
+function DimensionFields({
+  value,
+  options,
+  onChange,
+  prefix = "",
+}: {
+  value: DimensionFilters;
+  options: Options;
+  onChange: (f: DimensionFilters) => void;
+  prefix?: string;
+}) {
+  return (
+    <>
+      <Select
+        label={`${prefix}Команда`}
+        value={value.team}
+        options={options.teams}
+        all="Все команды"
+        onChange={(team) => onChange({ ...value, team })}
+      />
+      <Select
+        label={`${prefix}Исполнитель`}
+        value={value.assignee}
+        options={options.assignees}
+        all="Все исполнители"
+        onChange={(assignee) => onChange({ ...value, assignee })}
+      />
+      <Select
+        label={`${prefix}Тип задачи`}
+        value={value.issueType}
+        options={options.issueTypes}
+        all="Все типы"
+        onChange={(issueType) => onChange({ ...value, issueType })}
+      />
+    </>
+  );
+}
+function DialogFrame({
+  title,
+  children,
+  onClose,
+  wide = false,
+}: {
+  title: string;
+  children: React.ReactNode;
+  onClose: () => void;
+  wide?: boolean;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement;
+    const oldOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    ref.current?.focus();
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "Tab") {
+        const items = Array.from(
+          ref.current?.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), input, select, a[href], [tabindex="0"]',
+          ) ?? [],
+        );
+        const first = items[0],
+          last = items[items.length - 1];
+        if (
+          e.shiftKey &&
+          (document.activeElement === first ||
+            document.activeElement === ref.current)
+        ) {
+          e.preventDefault();
+          last?.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first?.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", handler);
+    return () => {
+      document.body.style.overflow = oldOverflow;
+      document.removeEventListener("keydown", handler);
+      previous?.focus();
+    };
+  }, [onClose]);
+  return (
+    <div
+      className="backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className={`drawer ${wide ? "drawer-wide" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        ref={ref}
+        tabIndex={-1}
+      >
+        <div className="drawer-heading">
+          <div>
+            <span className="eyebrow">AI PDLC / ДАШБОРД</span>
+            <h2>{title}</h2>
+          </div>
+          <button
+            className="icon-button"
+            onClick={onClose}
+            aria-label="Закрыть панель"
+          >
+            <X size={20} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+function WidgetCard({
+  widget,
+  data,
+  edit,
+  index,
+  count,
+  onEdit,
+  onRemove,
+  onMove,
+  onDrop,
+  onDrill,
+  onScope,
+}: {
+  widget: Widget;
+  data?: WidgetReport;
+  edit: boolean;
+  index: number;
+  count: number;
+  onEdit: () => void;
+  onRemove: () => void;
+  onMove: (delta: number) => void;
+  onDrop: (id: string) => void;
+  onDrill: (drill: Partial<Drill>, title: string) => void;
+  onScope: (scope: Widget["scope"]) => void;
+}) {
+  const Icon = icons[widget.type];
+  const hasFilter = Object.values(widget.filters).some(Boolean);
+  return (
+    <section
+      className={`card widget widget-${widget.type} ${edit ? "editable" : ""}`}
+      onDragOver={(e) => {
+        if (edit) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        const id = e.dataTransfer.getData("text/plain");
+        if (edit && id) onDrop(id);
+      }}
+    >
+      {edit && (
+        <div className="widget-controls">
+          <span
+            draggable
+            onDragStart={(e) => e.dataTransfer.setData("text/plain", widget.id)}
+            className="drag-handle"
+            title="Перетащить виджет"
+          >
+            <GripVertical size={16} />
+          </span>
+          <span className="muted">Виджет {index + 1}</span>
+          <div className="spacer" />
+          <button
+            className="icon-button small"
+            aria-label={`Переместить вверх: ${widget.title}`}
+            disabled={index === 0}
+            onClick={() => onMove(-1)}
+          >
+            <ArrowUp size={14} />
+          </button>
+          <button
+            className="icon-button small"
+            aria-label={`Переместить вниз: ${widget.title}`}
+            disabled={index === count - 1}
+            onClick={() => onMove(1)}
+          >
+            <ArrowDown size={14} />
+          </button>
+          <button
+            className="icon-button small"
+            aria-label={`Настроить: ${widget.title}`}
+            onClick={onEdit}
+          >
+            <Settings2 size={15} />
+          </button>
+          <button
+            className="icon-button small danger"
+            aria-label={`Удалить: ${widget.title}`}
+            onClick={onRemove}
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
+      )}
+      <div className="card-heading">
+        <h2>
+          <Icon size={16} />
+          {widget.title}
+        </h2>
+        {hasFilter && (
+          <span className="filter-dot" title="Применены дополнительные фильтры">
+            <SlidersHorizontal size={13} />
+          </span>
+        )}
+        {widget.type === "kpi" && (
+          <span className="help" tabIndex={0} aria-label="Методика расчёта">
+            <CircleHelp size={16} />
+            <span className="help-tip">
+              AI-задачи / все закрытые за период. Используются текущие метки,
+              команда и исполнитель, дата закрытия — resolutiondate. При
+              отсутствии закрытых задач доля не определена.
+            </span>
+          </span>
+        )}
+        {widget.type === "flow" && (
+          <div className="segmented">
+            <button
+              className={widget.scope === "all" ? "active" : ""}
+              onClick={() => onScope("all")}
+            >
+              Все
+            </button>
+            <button
+              className={widget.scope === "ai" ? "active" : ""}
+              onClick={() => onScope("ai")}
+            >
+              AI PDLC
+            </button>
+          </div>
+        )}
+      </div>
+      {!data ? (
+        <div className="widget-loading">
+          <LoaderCircle className="spin" size={22} /> Загружаем данные
+        </div>
+      ) : (
+        <>
+          {widget.type === "kpi" && (
+            <div className="kpi">
+              <button
+                className="kpi-value"
+                onClick={() =>
+                  onDrill({ aiOnly: true }, "Закрытые задачи · AI PDLC")
+                }
+              >
+                {pct(data.counts.coverage)}
+                <ArrowUpRight size={25} />
+              </button>
+              <div className="kpi-sub">
+                <button
+                  onClick={() =>
+                    onDrill({ aiOnly: true }, "Закрытые задачи · AI PDLC")
+                  }
+                >
+                  <strong>{data.counts.ai}</strong> AI-задач
+                </button>
+                <span>из</span>
+                <button onClick={() => onDrill({}, "Все закрытые задачи")}>
+                  <strong>{data.counts.total}</strong> закрытых
+                </button>
+              </div>
+              <div className="progress-track">
+                <div style={{ width: `${data.counts.coverage ?? 0}%` }} />
+              </div>
+              <p className="muted">
+                {data.counts.total
+                  ? "Доля задач, выполненных через AI PDLC"
+                  : "За выбранный период нет закрытых задач"}
+              </p>
+              <div className="kpi-footer">
+                <span className="dot blue" /> По дате закрытия{" "}
+                <span className="spacer" />
+                <span className="tag">AI PDLC</span>
+              </div>
+            </div>
+          )}
+          {(widget.type === "coverage" || widget.type === "flow") && (
+            <>
+              {widget.type === "flow" && (
+                <div className="chart-legend">
+                  <span>
+                    <i className="legend-created" />
+                    Заведено
+                  </span>
+                  <span>
+                    <i className="legend-closed" />
+                    Закрыто
+                  </span>
+                  <span className="spacer" />
+                  <span className="muted">
+                    {widget.scope === "ai"
+                      ? "Только задачи с AI-меткой"
+                      : "Все задачи в выборке"}
+                  </span>
+                </div>
+              )}
+              {(
+                widget.type === "flow"
+                  ? !data.buckets.some((b) => b.created || b.closed)
+                  : !data.counts.total
+              ) ? (
+                <div className="empty-chart">
+                  <BarChart3 size={25} />
+                  <strong>Нет данных за этот период</strong>
+                  <span>Попробуйте изменить даты или фильтры</span>
+                </div>
+              ) : (
+                <Charts
+                  widget={widget}
+                  buckets={data.buckets}
+                  onDrill={onDrill}
+                />
+              )}
+            </>
+          )}
+          {widget.type === "table" && (
+            <>
+              {data.groups.length ? (
+                <div className="table-scroll group-table">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>
+                          {widget.groupBy === "team"
+                            ? "Команда"
+                            : "Исполнитель"}
+                        </th>
+                        <th>AI-задачи</th>
+                        <th>Всего</th>
+                        <th>Покрытие</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.groups.map((g, i) => (
+                        <tr key={g.name}>
+                          <td>
+                            <button
+                              className="group-name"
+                              onClick={() => onDrill({ group: g.name }, g.name)}
+                            >
+                              <span className={`avatar tone-${i % 3}`}>
+                                {g.name
+                                  .split(" ")
+                                  .slice(0, 2)
+                                  .map((s) => s[0])
+                                  .join("")}
+                              </span>
+                              <span>{g.name}</span>
+                            </button>
+                          </td>
+                          <td>
+                            <button
+                              className="number-link"
+                              aria-label={`${g.name}: ${g.ai} AI-задач`}
+                              onClick={() =>
+                                onDrill(
+                                  { group: g.name, aiOnly: true },
+                                  `${g.name} · AI PDLC`,
+                                )
+                              }
+                            >
+                              {g.ai}
+                            </button>
+                          </td>
+                          <td>
+                            <button
+                              className="number-link neutral"
+                              aria-label={`${g.name}: всего ${g.total}`}
+                              onClick={() => onDrill({ group: g.name }, g.name)}
+                            >
+                              {g.total}
+                            </button>
+                          </td>
+                          <td>
+                            <button
+                              className="table-percent"
+                              onClick={() =>
+                                onDrill(
+                                  { group: g.name, aiOnly: true },
+                                  `${g.name} · AI PDLC`,
+                                )
+                              }
+                            >
+                              {pct(g.coverage)}
+                              <span className="mini-track">
+                                <i style={{ width: `${g.coverage ?? 0}%` }} />
+                              </span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="empty-chart">
+                  <Table2 size={24} />
+                  <strong>Нет закрытых задач</strong>
+                  <span>Измените период или сбросьте фильтры</span>
+                </div>
+              )}
+              <div className="table-footer">
+                Текущие {widget.groupBy === "team" ? "команды" : "исполнители"}{" "}
+                · по закрытым задачам
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+function WidgetEditor({
+  widget,
+  options,
+  onSave,
+  onClose,
+}: {
+  widget: Widget;
+  options: Options;
+  onSave: (w: Widget) => void;
+  onClose: () => void;
+}) {
+  const [value, setValue] = useState(widget);
+  return (
+    <DialogFrame title="Настройки виджета" onClose={onClose}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave(value);
+        }}
+        className="drawer-content"
+      >
+        <label className="field">
+          Заголовок
+          <input
+            value={value.title}
+            maxLength={100}
+            required
+            onChange={(e) => setValue({ ...value, title: e.target.value })}
+          />
+        </label>
+        {value.type === "table" && (
+          <label className="field">
+            Группировка
+            <select
+              value={value.groupBy}
+              onChange={(e) =>
+                setValue({
+                  ...value,
+                  groupBy: e.target.value as Widget["groupBy"],
+                })
+              }
+            >
+              <option value="team">По командам</option>
+              <option value="assignee">По исполнителям</option>
+            </select>
+          </label>
+        )}
+        {(value.type === "coverage" || value.type === "flow") && (
+          <label className="field">
+            Детализация
+            <select
+              value={value.interval}
+              onChange={(e) =>
+                setValue({
+                  ...value,
+                  interval: e.target.value as Widget["interval"],
+                })
+              }
+            >
+              <option value="week">По неделям</option>
+              <option value="month">По месяцам</option>
+            </select>
+          </label>
+        )}
+        {value.type === "flow" && (
+          <label className="field">
+            Выборка
+            <select
+              value={value.scope}
+              onChange={(e) =>
+                setValue({ ...value, scope: e.target.value as Widget["scope"] })
+              }
+            >
+              <option value="all">Все задачи</option>
+              <option value="ai">Только AI PDLC</option>
+            </select>
+          </label>
+        )}
+        <div className="divider" />
+        <h3>Дополнительные фильтры</h3>
+        <p className="muted">
+          Сужают общую выборку дашборда. Противоречащие фильтры дадут пустой
+          результат.
+        </p>
+        <div className="vertical-fields">
+          <DimensionFields
+            value={value.filters}
+            options={options}
+            prefix="Виджет · "
+            onChange={(filters) => setValue({ ...value, filters })}
+          />
+        </div>
+        <button
+          type="button"
+          className="text-button"
+          onClick={() =>
+            setValue({ ...value, filters: { ...emptyDimensions } })
+          }
+        >
+          Сбросить фильтры виджета
+        </button>
+        <div className="drawer-actions">
+          <button type="button" className="button" onClick={onClose}>
+            Отмена
+          </button>
+          <button className="button primary" disabled={!value.title.trim()}>
+            <Check size={16} />
+            Применить
+          </button>
+        </div>
+      </form>
+    </DialogFrame>
+  );
+}
+function IssueDrawer({
+  selection,
+  filters,
+  zone,
+  label,
+  onClose,
+}: {
+  selection: { widget: Widget; drill: Partial<Drill>; title: string };
+  filters: Filters;
+  zone: string;
+  label: string;
+  onClose: () => void;
+}) {
+  const [result, setResult] = useState<{
+    issues: Issue[];
+    total: number;
+    selectionTotal: number;
+    pageSize: number;
+  }>();
+  const [page, setPage] = useState(1),
+    [search, setSearch] = useState(""),
+    [error, setError] = useState(""),
+    [loading, setLoading] = useState(true);
+  useEffect(() => {
+    const c = new AbortController();
+    setLoading(true);
+    setError("");
+    const timer = setTimeout(
+      () =>
+        api<typeof result>(
+          "/issues",
+          {
+            filters,
+            widget: selection.widget,
+            drill: selection.drill,
+            page,
+            search,
+          },
+          "POST",
+          c.signal,
+        )
+          .then(setResult)
+          .catch((e) => {
+            if (e.name !== "AbortError") setError(e.message);
+          })
+          .finally(() => {
+            if (!c.signal.aborted) setLoading(false);
+          }),
+      150,
+    );
+    return () => {
+      clearTimeout(timer);
+      c.abort();
+    };
+  }, [selection, filters, page, search]);
+  return (
+    <DialogFrame title={selection.title} onClose={onClose} wide>
+      <div className="drawer-content issue-content">
+        <div className="issue-summary">
+          <span>
+            <strong>{result?.selectionTotal ?? "…"}</strong> задач в выборке
+          </span>
+          <span className="tag">
+            {selection.drill.kind === "created"
+              ? "По дате создания"
+              : "По дате закрытия"}
+          </span>
+        </div>
+        <label className="search-box">
+          <Search size={17} />
+          <input
+            aria-label="Поиск задач"
+            placeholder="Найти по ключу, названию или исполнителю"
+            value={search}
+            onChange={(e) => {
+              setPage(1);
+              setSearch(e.target.value);
+            }}
+          />
+        </label>
+        {error && (
+          <div className="error-banner" role="alert">
+            {error}
+          </div>
+        )}
+        {loading ? (
+          <div className="loading-area">
+            <LoaderCircle size={24} className="spin" />
+            Загружаем задачи
+          </div>
+        ) : (
+          result && (
+            <>
+              <div className="table-scroll issue-table">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Задача</th>
+                      <th>Команда / Исполнитель</th>
+                      <th>
+                        {selection.drill.kind === "created"
+                          ? "Создана"
+                          : "Закрыта"}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.issues.map((i) => (
+                      <tr key={i.id}>
+                        <td>
+                          <div className="issue-key">
+                            <a href={i.url} target="_blank" rel="noreferrer">
+                              {i.key}
+                              <ArrowUpRight size={12} />
+                            </a>
+                            {i.labels.includes(label) && (
+                              <span className="tag blue-tag">AI PDLC</span>
+                            )}
+                          </div>
+                          <div className="issue-title">{i.summary}</div>
+                          <span className="muted">
+                            {i.type} · {i.status}
+                          </span>
+                        </td>
+                        <td>
+                          {i.team}
+                          <div className="muted issue-assignee">
+                            {i.assignee}
+                          </div>
+                        </td>
+                        <td className="nowrap">
+                          {formatDate(
+                            selection.drill.kind === "created"
+                              ? i.created
+                              : i.resolved,
+                            zone,
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!result.total && (
+                  <div className="empty-chart">
+                    <Search size={24} />
+                    <strong>Задач не найдено</strong>
+                    <span>
+                      {search
+                        ? "Попробуйте другой запрос"
+                        : "В этой выборке пока нет задач"}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <div className="pagination">
+                <span className="muted">
+                  Найдено: {result.total} · страница {page} из{" "}
+                  {Math.max(1, Math.ceil(result.total / result.pageSize))}
+                </span>
+                <button
+                  className="icon-button"
+                  disabled={page === 1}
+                  onClick={() => setPage((p) => p - 1)}
+                  aria-label="Предыдущая страница"
+                >
+                  <ChevronLeft size={17} />
+                </button>
+                <button
+                  className="icon-button"
+                  disabled={page * result.pageSize >= result.total}
+                  onClick={() => setPage((p) => p + 1)}
+                  aria-label="Следующая страница"
+                >
+                  <ChevronRight size={17} />
+                </button>
+              </div>
+            </>
+          )
+        )}
+        <p className="muted small-note">
+          Часовой пояс: {zone}. Используются текущие метки, команда и
+          исполнитель.
+        </p>
+      </div>
+    </DialogFrame>
+  );
+}
+
+export default function App() {
+  const [dashboards, setDashboards] = useState<Dashboard[]>([]),
+    [dashboard, setDashboard] = useState<Dashboard>();
+  const [status, setStatus] = useState<SyncStatus>(),
+    [options, setOptions] = useState<Options>({
+      teams: [],
+      assignees: [],
+      issueTypes: [],
+    });
+  const [reportFor, setReportFor] = useState("");
+  const [report, setReport] = useState<Report>(),
+    [error, setError] = useState(""),
+    [reportError, setReportError] = useState(""),
+    [saving, setSaving] = useState(false),
+    [dirty, setDirty] = useState(false),
+    [refreshing, setRefreshing] = useState(false);
+  const [edit, setEdit] = useState(false),
+    [catalog, setCatalog] = useState(false),
+    [editing, setEditing] = useState<Widget>();
+  const [selection, setSelection] = useState<{
+    widget: Widget;
+    drill: Partial<Drill>;
+    title: string;
+  }>();
+  const [nameModal, setNameModal] = useState<"new" | "rename" | "duplicate">(),
+    [name, setName] = useState(""),
+    [nameBusy, setNameBusy] = useState(false);
+  const [revision, setRevision] = useState(0),
+    [initialLoading, setInitialLoading] = useState(true),
+    [sidebar, setSidebar] = useState(false);
+  const reportFingerprint = JSON.stringify([
+    dashboard?.filters,
+    dashboard?.widgets,
+  ]);
+  const reportCurrent = reportFor === reportFingerprint;
+  const lastSync = useRef<string | null>(null);
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const version = useRef(0);
+  const loadMeta = useCallback(async () => {
+    const [s, o] = await Promise.all([
+      api<SyncStatus>("/status"),
+      api<Options>("/options"),
+    ]);
+    setStatus(s);
+    setOptions(o);
+    if (s.lastSuccess !== lastSync.current) {
+      lastSync.current = s.lastSuccess;
+      setRevision((r) => r + 1);
+    }
+    return s;
+  }, []);
+  useEffect(() => {
+    Promise.all([api<Dashboard[]>("/dashboards"), loadMeta()])
+      .then(([ds]) => {
+        setDashboards(ds);
+        const id = localStorage.getItem("ai-pdlc-dashboard");
+        setDashboard(ds.find((d) => d.id === id) ?? ds[0]);
+      })
+      .catch((e) => setError(e.message))
+      .finally(() => setInitialLoading(false));
+    const timer = setInterval(() => {
+      loadMeta().catch(() => {});
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [loadMeta]);
+  useEffect(() => {
+    if (!dashboard) return;
+    const c = new AbortController();
+    setReportError("");
+    const timer = setTimeout(
+      () =>
+        api<Report>(
+          "/report",
+          { filters: dashboard.filters, widgets: dashboard.widgets },
+          "POST",
+          c.signal,
+        )
+          .then((r) => {
+            setReport(r);
+            setReportFor(
+              JSON.stringify([dashboard.filters, dashboard.widgets]),
+            );
+          })
+          .catch((e) => {
+            if (e.name !== "AbortError") setReportError(e.message);
+          }),
+      100,
+    );
+    return () => {
+      c.abort();
+      clearTimeout(timer);
+    };
+  }, [dashboard, revision]);
+  const persist = (next: Dashboard) => {
+    setDashboard(next);
+    setDashboards((ds) => ds.map((d) => (d.id === next.id ? next : d)));
+    setDirty(true);
+    setSaving(true);
+    setError("");
+    const currentVersion = ++version.current;
+    saveQueue.current = saveQueue.current
+      .catch(() => {})
+      .then(async () => {
+        const saved = await api<Dashboard>(
+          `/dashboards/${next.id}`,
+          next,
+          "PUT",
+        );
+        if (currentVersion === version.current) {
+          setDirty(false);
+          setSaving(false);
+          setDashboards((ds) => ds.map((d) => (d.id === saved.id ? saved : d)));
+        }
+      })
+      .catch((e) => {
+        if (currentVersion === version.current) {
+          setSaving(false);
+          setError(e.message);
+        }
+      });
+  };
+  useEffect(() => {
+    if (!dirty) return;
+    const prevent = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", prevent);
+    return () => window.removeEventListener("beforeunload", prevent);
+  }, [dirty]);
+  const updateWidgets = (widgets: Widget[]) =>
+    dashboard && persist({ ...dashboard, widgets });
+  const updateWidget = (w: Widget) =>
+    dashboard &&
+    updateWidgets(dashboard.widgets.map((x) => (x.id === w.id ? w : x)));
+  const setFilters = (filters: Filters) =>
+    dashboard && persist({ ...dashboard, filters });
+  const switchDashboard = async (d: Dashboard) => {
+    if (dirty) {
+      setError(
+        "Дождитесь сохранения или повторите сохранение перед переключением.",
+      );
+      return;
+    }
+    setDashboard(d);
+    setReport(undefined);
+    setEdit(false);
+    setSidebar(false);
+    localStorage.setItem("ai-pdlc-dashboard", d.id);
+  };
+  const syncNow = async () => {
+    setRefreshing(true);
+    setError("");
+    try {
+      setStatus(await api<SyncStatus>("/sync", {}));
+      await loadMeta();
+      setRevision((r) => r + 1);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  const openName = (kind: "new" | "rename" | "duplicate") => {
+    setNameModal(kind);
+    setName(
+      kind === "new"
+        ? "Новый дашборд"
+        : kind === "duplicate"
+          ? `${dashboard?.name} — копия`.slice(0, 80)
+          : (dashboard?.name ?? ""),
+    );
+  };
+  const saveName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dashboard) return;
+    setNameBusy(true);
+    setError("");
+    try {
+      await saveQueue.current;
+      if (nameModal === "rename") persist({ ...dashboard, name: name.trim() });
+      else {
+        const created = await api<Dashboard>("/dashboards", {
+          name: name.trim(),
+          filters: nameModal === "new" ? defaultFilters : dashboard.filters,
+          widgets:
+            nameModal === "new"
+              ? []
+              : dashboard.widgets.map((w) => ({
+                  ...w,
+                  id: crypto.randomUUID(),
+                })),
+        });
+        setDashboards((ds) => [...ds, created]);
+        setDashboard(created);
+        setReport(undefined);
+        setEdit(true);
+        setDirty(false);
+        localStorage.setItem("ai-pdlc-dashboard", created.id);
+      }
+      setNameModal(undefined);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setNameBusy(false);
+    }
+  };
+  const closeSelection = useCallback(() => setSelection(undefined), []);
+  const closeEditor = useCallback(() => setEditing(undefined), []);
+  const closeCatalog = useCallback(() => setCatalog(false), []);
+  const closeName = useCallback(() => setNameModal(undefined), []);
+  const activeFilters =
+    dashboard &&
+    (dashboard.filters.team ||
+      dashboard.filters.assignee ||
+      dashboard.filters.issueType ||
+      dashboard.filters.preset !== "90d");
+  const move = (from: number, to: number) => {
+    if (!dashboard || from < 0 || to < 0 || to >= dashboard.widgets.length)
+      return;
+    const widgets = [...dashboard.widgets];
+    widgets.splice(to, 0, widgets.splice(from, 1)[0]);
+    updateWidgets(widgets);
+  };
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${sidebar ? "sidebar-open" : ""}`}>
+        <a className="brand" href="/" aria-label="AI PDLC, главная">
+          <span className="brand-mark">
+            <Layers3 size={22} />
+          </span>
+          <span>
+            AI PDLC<span className="brand-sub">ENGINEERING ANALYTICS</span>
+          </span>
+        </a>
+        <div className="workspace">
+          <span className="workspace-icon">W</span>
+          <div>
+            Рабочее пространство<span>Аналитика разработки</span>
+          </div>
+          <button
+            className="icon-button mobile-only"
+            onClick={() => setSidebar(false)}
+            aria-label="Свернуть меню"
+          >
+            <PanelLeftClose size={16} />
+          </button>
+        </div>
+        <div className="nav-label">
+          ДАШБОРДЫ{" "}
+          <button
+            className="icon-button small"
+            onClick={() => openName("new")}
+            aria-label="Создать дашборд"
+          >
+            <Plus size={15} />
+          </button>
+        </div>
+        <nav>
+          {dashboards.map((d) => (
+            <button
+              key={d.id}
+              className={`nav-item ${dashboard?.id === d.id ? "selected" : ""}`}
+              onClick={() => void switchDashboard(d)}
+            >
+              <LayoutDashboard size={17} />
+              <span>{d.name}</span>
+              {dashboard?.id === d.id && <span className="nav-dot" />}
+            </button>
+          ))}
+        </nav>
+        <button className="new-dashboard" onClick={() => openName("new")}>
+          <Plus size={16} />
+          Новый дашборд
+        </button>
+        <div className="sidebar-bottom">
+          <div className="source-info">
+            <span className="source-icon">
+              <Database size={17} />
+            </span>
+            <div>
+              {status?.mode === "jira" ? "Jira подключена" : "Демо-источник"}
+              <span>
+                <i className={`dot ${status?.error ? "amber" : "green"}`} />
+                {status?.error ? "Ошибка синхронизации" : "Данные доступны"}
+              </span>
+            </div>
+          </div>
+          <p>
+            Измеряйте внедрение.
+            <br />
+            Находите точки роста.
+          </p>
+          <div className="sidebar-version">
+            AI PDLC Dashboard <span>v0.1</span>
+          </div>
+        </div>
+      </aside>
+      <div className="main-shell">
+        <header className="topbar">
+          <button
+            className="icon-button mobile-only"
+            onClick={() => setSidebar((s) => !s)}
+            aria-label="Открыть меню"
+          >
+            <LayoutDashboard size={19} />
+          </button>
+          <span className="breadcrumb">
+            Дашборды <ChevronRight size={13} />
+            <strong>{dashboard?.name ?? "Обзор"}</strong>
+          </span>
+          <div className="topbar-right">
+            {status?.mode === "demo" && (
+              <span className="demo-badge">
+                <span className="dot blue" />
+                Демо-режим
+              </span>
+            )}
+            <span className="topbar-divider" />
+            <span className="user-avatar">А</span>
+          </div>
+        </header>
+        <main>
+          <div className="page-heading">
+            <div>
+              <div className="eyebrow">АНАЛИТИКА ВНЕДРЕНИЯ</div>
+              <h1>
+                {dashboard?.name ?? "AI PDLC Dashboard"}
+                <button
+                  className="icon-button title-edit"
+                  onClick={() => openName("rename")}
+                  aria-label="Переименовать дашборд"
+                >
+                  <Pencil size={15} />
+                </button>
+              </h1>
+              <p>Как AI становится частью вашего процесса разработки</p>
+            </div>
+            <div className="heading-actions">
+              <button
+                className="button icon-only"
+                title="Дублировать дашборд"
+                aria-label="Дублировать дашборд"
+                onClick={() => openName("duplicate")}
+                disabled={!dashboard || dirty}
+              >
+                <Copy size={16} />
+              </button>
+              <button
+                className={`button ${edit ? "primary" : ""}`}
+                onClick={() => setEdit((v) => !v)}
+                disabled={!dashboard}
+              >
+                {edit ? <Check size={16} /> : <SlidersHorizontal size={16} />}
+                {edit ? "Готово" : "Настроить"}
+              </button>
+            </div>
+          </div>
+          <div className="status-line">
+            <div className="sync-state">
+              <span className={`dot ${status?.error ? "amber" : "green"}`} />
+              {refreshing || status?.running
+                ? "Синхронизация…"
+                : status?.lastSuccess
+                  ? `Обновлено ${formatDate(status.lastSuccess, status.timezone, true)}`
+                  : "Ожидаем первую синхронизацию"}
+              <span className="status-separator">·</span>
+              <span>{status?.timezone ?? "Europe/Moscow"}</span>
+              <button
+                className="text-button"
+                onClick={() => void syncNow()}
+                disabled={refreshing || status?.running}
+                aria-label="Обновить данные"
+              >
+                <RefreshCw
+                  size={13}
+                  className={refreshing || status?.running ? "spin" : ""}
+                />
+                Обновить
+              </button>
+            </div>
+            <span className="save-state" aria-live="polite">
+              {saving ? (
+                <>
+                  <LoaderCircle size={12} className="spin" />
+                  Сохраняем…
+                </>
+              ) : dirty ? (
+                <button
+                  className="text-button danger"
+                  onClick={() => dashboard && persist(dashboard)}
+                >
+                  Повторить сохранение
+                </button>
+              ) : (
+                <>
+                  <CheckCircle2 size={12} />
+                  Сохранено
+                </>
+              )}
+            </span>
+          </div>
+          {(error || status?.error) && (
+            <div className="error-banner" role="alert">
+              <Activity size={17} />
+              <div>
+                {error || status?.error}
+                {status?.error && (
+                  <small>
+                    {status.lastSuccess
+                      ? "Показан последний успешно загруженный набор."
+                      : "Успешных загрузок ещё не было."}
+                  </small>
+                )}
+              </div>
+              <button className="text-button" onClick={() => void syncNow()}>
+                Повторить
+              </button>
+            </div>
+          )}
+          {dashboard && (
+            <>
+              <section
+                className="filter-bar card"
+                aria-label="Фильтры дашборда"
+              >
+                <label className="select-label period-select">
+                  <span>
+                    <CalendarDays size={12} />
+                    Период
+                  </span>
+                  <span className="select-wrap">
+                    <select
+                      aria-label="Период"
+                      value={dashboard.filters.preset}
+                      onChange={(e) => {
+                        const preset = e.target.value as Filters["preset"];
+                        setFilters({
+                          ...dashboard.filters,
+                          preset,
+                          ...(preset === "custom"
+                            ? {
+                                from:
+                                  report?.from ??
+                                  new Date().toISOString().slice(0, 10),
+                                to:
+                                  report?.to ??
+                                  new Date().toISOString().slice(0, 10),
+                              }
+                            : {}),
+                        });
+                      }}
+                    >
+                      {presets.map((p) => (
+                        <option key={p.value} value={p.value}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown size={14} />
+                  </span>
+                </label>
+                <div className="filter-divider" />
+                <DimensionFields
+                  value={dashboard.filters}
+                  options={options}
+                  onChange={(f) => setFilters({ ...dashboard.filters, ...f })}
+                />
+                <button
+                  className="icon-button reset-filter"
+                  onClick={() => setFilters({ ...defaultFilters })}
+                  disabled={!activeFilters}
+                  aria-label="Сбросить фильтры"
+                  title="Сбросить фильтры"
+                >
+                  <RefreshCw size={15} />
+                </button>
+                {dashboard.filters.preset === "custom" && (
+                  <div className="date-range">
+                    <label>
+                      С{" "}
+                      <input
+                        type="date"
+                        aria-label="Дата начала"
+                        value={dashboard.filters.from ?? ""}
+                        onChange={(e) =>
+                          setFilters({
+                            ...dashboard.filters,
+                            from: e.target.value,
+                          })
+                        }
+                      />
+                    </label>
+                    <span>—</span>
+                    <label>
+                      По{" "}
+                      <input
+                        type="date"
+                        aria-label="Дата окончания"
+                        value={dashboard.filters.to ?? ""}
+                        onChange={(e) =>
+                          setFilters({
+                            ...dashboard.filters,
+                            to: e.target.value,
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+                )}
+              </section>
+              <div className="section-caption">
+                <span>
+                  {report
+                    ? `${formatDate(report.from, report.timezone)} — ${formatDate(report.to, report.timezone)}`
+                    : "Выбранный период"}
+                  <span className="status-separator">·</span>По закрытым задачам
+                </span>
+                <span className="label-caption">
+                  Метка <code>{status?.aiLabel ?? "ai-pdlc"}</code>
+                </span>
+              </div>
+              {edit && (
+                <div className="edit-banner">
+                  <Settings2 size={17} />
+                  <div>
+                    <strong>Настройка дашборда</strong>
+                    <span>
+                      Добавляйте виджеты, меняйте настройки и порядок. Изменения
+                      сохраняются автоматически.
+                    </span>
+                  </div>
+                  <button
+                    className="button primary"
+                    onClick={() => setCatalog(true)}
+                    disabled={dashboard.widgets.length >= 30}
+                  >
+                    <Plus size={16} />
+                    Добавить виджет
+                  </button>
+                </div>
+              )}
+              {reportError ? (
+                <div className="error-banner" role="alert">
+                  {reportError}
+                </div>
+              ) : (
+                <div className="widget-grid">
+                  {dashboard.widgets.map((w, index) => (
+                    <WidgetCard
+                      key={w.id}
+                      widget={w}
+                      data={
+                        reportCurrent
+                          ? report?.widgets.find((r) => r.id === w.id)
+                          : undefined
+                      }
+                      edit={edit}
+                      index={index}
+                      count={dashboard.widgets.length}
+                      onEdit={() => setEditing(w)}
+                      onRemove={() =>
+                        updateWidgets(
+                          dashboard.widgets.filter((x) => x.id !== w.id),
+                        )
+                      }
+                      onMove={(delta) => move(index, index + delta)}
+                      onDrop={(id) =>
+                        move(
+                          dashboard.widgets.findIndex((x) => x.id === id),
+                          index,
+                        )
+                      }
+                      onDrill={(drill, title) =>
+                        setSelection({ widget: w, drill, title })
+                      }
+                      onScope={(scope) => updateWidget({ ...w, scope })}
+                    />
+                  ))}
+                </div>
+              )}
+              {!dashboard.widgets.length && (
+                <div className="dashboard-empty card">
+                  <span className="empty-icon">
+                    <LayoutDashboard size={30} />
+                  </span>
+                  <h2>Ваш дашборд начинается здесь</h2>
+                  <p>
+                    Добавьте первый виджет, чтобы увидеть данные по внедрению AI
+                    PDLC.
+                  </p>
+                  <button
+                    className="button primary"
+                    onClick={() => {
+                      setEdit(true);
+                      setCatalog(true);
+                    }}
+                  >
+                    <Plus size={16} />
+                    Добавить виджет
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+          {initialLoading && (
+            <div className="loading-area">
+              <LoaderCircle className="spin" size={25} />
+              Загружаем дашборд…
+            </div>
+          )}
+          {!initialLoading && !dashboard && (
+            <div className="dashboard-empty card">
+              <h2>Не удалось загрузить дашборд</h2>
+              <p>Проверьте соединение с сервером.</p>
+              <button
+                className="button"
+                onClick={() => window.location.reload()}
+              >
+                Повторить
+              </button>
+            </div>
+          )}
+          <footer className="page-footer">
+            <span>
+              <Layers3 size={14} /> AI PDLC Analytics
+            </span>
+            <span>
+              {status?.mode === "demo"
+                ? "Синтетические данные · ссылки Jira демонстрационные"
+                : "Источник: Jira · текущие атрибуты задач"}
+              <span className="status-separator">·</span>Обновление{" "}
+              {status?.intervalMinutes
+                ? `каждые ${status.intervalMinutes} мин`
+                : "вручную"}
+            </span>
+          </footer>
+        </main>
+      </div>
+      {catalog && dashboard && (
+        <DialogFrame title="Добавить виджет" onClose={closeCatalog}>
+          <div className="drawer-content">
+            <p className="muted">Выберите способ посмотреть на ваши данные.</p>
+            <div className="catalog">
+              {kinds.map((k) => {
+                const Icon = icons[k.type];
+                return (
+                  <button
+                    className="catalog-item"
+                    key={k.type}
+                    onClick={() => {
+                      const w = newWidget(k.type, crypto.randomUUID());
+                      updateWidgets([...dashboard.widgets, w]);
+                      setCatalog(false);
+                      setEditing(w);
+                    }}
+                  >
+                    <span className="catalog-icon">
+                      <Icon size={23} />
+                    </span>
+                    <span>
+                      <strong>{k.title}</strong>
+                      <small>{k.desc}</small>
+                    </span>
+                    <Plus size={18} />
+                  </button>
+                );
+              })}
+            </div>
+            <div className="info-note">
+              <CircleHelp size={17} />
+              <span>
+                Каждый виджет учитывает общие фильтры. Дополнительные условия
+                можно задать в настройках.
+              </span>
+            </div>
+          </div>
+        </DialogFrame>
+      )}
+      {editing && (
+        <WidgetEditor
+          widget={editing}
+          options={options}
+          onSave={(w) => {
+            updateWidget(w);
+            setEditing(undefined);
+          }}
+          onClose={closeEditor}
+        />
+      )}
+      {selection && dashboard && (
+        <IssueDrawer
+          selection={selection}
+          filters={dashboard.filters}
+          zone={status?.timezone ?? "Europe/Moscow"}
+          label={status?.aiLabel ?? "ai-pdlc"}
+          onClose={closeSelection}
+        />
+      )}
+      {nameModal && (
+        <DialogFrame
+          title={
+            nameModal === "new"
+              ? "Новый дашборд"
+              : nameModal === "rename"
+                ? "Переименовать дашборд"
+                : "Дублировать дашборд"
+          }
+          onClose={closeName}
+        >
+          <form className="drawer-content" onSubmit={saveName}>
+            <p className="muted">
+              {nameModal === "duplicate"
+                ? "Копия сохранит виджеты, их настройки и фильтры."
+                : "Назовите дашборд так, чтобы его было легко найти."}
+            </p>
+            <label className="field">
+              Название
+              <input
+                required
+                autoFocus
+                value={name}
+                maxLength={80}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            <div className="drawer-actions">
+              <button className="button" type="button" onClick={closeName}>
+                Отмена
+              </button>
+              <button
+                className="button primary"
+                disabled={nameBusy || !name.trim()}
+              >
+                {nameBusy && <LoaderCircle size={15} className="spin" />}
+                {nameModal === "rename" ? "Сохранить" : "Создать"}
+              </button>
+            </div>
+          </form>
+        </DialogFrame>
+      )}
+    </div>
+  );
+}

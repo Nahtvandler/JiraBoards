@@ -1,0 +1,27 @@
+import express from "express";
+import { resolve } from "node:path";
+import { createApp } from "./app.ts";
+import { loadConfig } from "./config.ts";
+import { Store } from "./store.ts";
+import { SyncService } from "./sync.ts";
+const config = loadConfig();
+const store = new Store(config.DB_PATH);
+const sync = new SyncService(store, config);
+const app = createApp(store, config, sync);
+app.use(express.static(resolve("dist")));
+app.get("/{*path}", (_req, res) => res.sendFile(resolve("dist/index.html")));
+const server = app.listen(config.PORT, config.HOST, () => {
+  console.log(
+    `AI PDLC API: http://${config.HOST}:${config.PORT} (${config.DATA_MODE})`,
+  );
+  sync.start();
+});
+const shutdown = () => {
+  sync.stop();
+  server.close(() => {
+    store.close();
+    process.exit(0);
+  });
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
