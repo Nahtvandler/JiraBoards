@@ -1,6 +1,8 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { jqlFingerprint } from "./config.ts";
 import { DateTime } from "luxon";
 import type { Config } from "./config.ts";
-import type { Issue } from "../shared/model.ts";
+import type { Issue, SyncProgress } from "../shared/model.ts";
 import {
   jiraLogger,
   connectionFailure,
@@ -65,17 +67,28 @@ export function normalizeIssue(raw: JiraIssue, config: Config): Issue {
     url: `${config.JIRA_URL}/browse/${encodeURIComponent(raw.key)}`,
   };
 }
-const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function fetchJira(
   config: Config,
   fetcher: typeof fetch = fetch,
   options: {
     logger?: DiagnosticLogger;
     wait?: (ms: number) => Promise<unknown>;
+    signal?: AbortSignal;
+    onProgress?: (progress: SyncProgress) => void;
   } = {},
 ): Promise<Issue[]> {
   const log = options.logger ?? jiraLogger(config);
-  const wait = options.wait ?? pause;
+  const wait = async (ms: number) => {
+    options.signal?.throwIfAborted();
+    if (options.wait) await options.wait(ms);
+    else await delay(ms, undefined, { signal: options.signal });
+    options.signal?.throwIfAborted();
+  };
+  const queryHash = jqlFingerprint(config.JIRA_JQL);
+  log.debug("jira.query", {
+    queryHash,
+    ...(config.JIRA_LOG_JQL ? { jql: config.JIRA_JQL } : {}),
+  });
   const fields = [
     "summary",
     "project",
@@ -100,8 +113,10 @@ export async function fetchJira(
     nextPageToken: string | undefined;
   const seenTokens = new Set<string>();
   for (let page = 0; page < 10000; page++) {
+    options.signal?.throwIfAborted();
     const payload = {
       jql: config.JIRA_JQL,
+      ...(config.JIRA_TYPE === "datacenter" ? { validateQuery: true } : {}),
       fields,
       maxResults: 100,
       ...(config.JIRA_TYPE === "cloud"
@@ -114,6 +129,7 @@ export async function fetchJira(
       method: "POST",
       url: `${config.JIRA_URL}${path}`,
       jiraType: config.JIRA_TYPE,
+      queryHash,
       page: page + 1,
       ...(config.JIRA_TYPE === "datacenter" ? { startAt } : {}),
       timeoutMs: 30000,
@@ -132,9 +148,12 @@ export async function fetchJira(
             "Content-Type": "application/json",
           },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(30000),
+          signal: options.signal
+            ? AbortSignal.any([options.signal, AbortSignal.timeout(30000)])
+            : AbortSignal.timeout(30000),
         });
       } catch (error) {
+        options.signal?.throwIfAborted();
         const retrying = attempt < 2 && retryableConnectionError(error);
         const delayMs = 500 * 2 ** attempt;
         log.warn("jira.connection_failed", {
@@ -216,12 +235,15 @@ export async function fetchJira(
     let data: {
       issues?: JiraIssue[];
       total?: number;
+      startAt?: number;
+      maxResults?: number;
       isLast?: boolean;
       nextPageToken?: string;
     };
     try {
       data = await response.json();
     } catch (error) {
+      options.signal?.throwIfAborted();
       if (error instanceof SyntaxError) {
         const contentType = response.headers.get("content-type");
         log.error("jira.invalid_json", {
@@ -241,19 +263,62 @@ export async function fetchJira(
       });
       throw new Error(connectionFailure(error), { cause: error });
     }
+    options.signal?.throwIfAborted();
     if (!data || typeof data !== "object")
       throw new Error("Некорректный ответ Jira.");
     if (!Array.isArray(data.issues))
       throw new Error("Некорректный ответ Jira: отсутствует список задач.");
+    const total = config.JIRA_TYPE === "datacenter" ? data.total : undefined;
+    if (config.JIRA_TYPE === "datacenter") {
+      if (
+        typeof total !== "number" ||
+        !Number.isSafeInteger(total) ||
+        total < 0
+      )
+        throw new Error("Jira не вернула корректное число задач (total).");
+      if (data.startAt !== undefined && data.startAt !== startAt) {
+        log.error("jira.pagination_stalled", {
+          ...request,
+          returnedStartAt: data.startAt,
+          total,
+        });
+        throw new Error(
+          `Jira вернула startAt=${data.startAt} вместо ${startAt}. Выгрузка остановлена: сервер не продвигает страницу.`,
+        );
+      }
+    }
+    const before = issues.size;
     for (const raw of data.issues) {
       const issue = normalizeIssue(raw, config);
       issues.set(issue.id, issue);
     }
+    const newIssues = issues.size - before;
+    if (page > 0 && data.issues.length > 0 && newIssues === 0) {
+      log.error("jira.pagination_stalled", {
+        ...request,
+        pageIssues: data.issues.length,
+        loadedIssues: issues.size,
+        newIssues,
+        total: total ?? null,
+      });
+      throw new Error(
+        "Jira повторяет уже загруженную страницу задач. Выгрузка остановлена; проверьте пагинацию Jira или прокси.",
+      );
+    }
+    const progress: SyncProgress = {
+      page: page + 1,
+      pageIssues: data.issues.length,
+      newIssues,
+      loadedIssues: issues.size,
+      total: total ?? null,
+    };
     log.debug("jira.page_loaded", {
       ...request,
-      pageIssues: data.issues.length,
-      loadedIssues: issues.size,
+      ...progress,
+      ...(data.startAt !== undefined ? { returnedStartAt: data.startAt } : {}),
+      ...(data.maxResults !== undefined ? { pageLimit: data.maxResults } : {}),
     });
+    options.onProgress?.(progress);
     if (config.JIRA_TYPE === "cloud") {
       if (data.isLast === true) return [...issues.values()];
       if (!data.nextPageToken) {
@@ -266,10 +331,8 @@ export async function fetchJira(
       seenTokens.add(data.nextPageToken);
       nextPageToken = data.nextPageToken;
     } else {
-      if (typeof data.total !== "number" || data.total < 0)
-        throw new Error("Jira не вернула число задач.");
       startAt += data.issues.length;
-      if (startAt >= data.total) return [...issues.values()];
+      if (startAt >= total!) return [...issues.values()];
       if (!data.issues.length)
         throw new Error("Jira вернула пустую страницу до конца выборки.");
     }

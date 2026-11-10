@@ -10,6 +10,8 @@ import type { AddressInfo } from "node:net";
 
 const status = (dashboardId: string, dataVersion: string): SyncStatus => ({
   dashboardId,
+  queryHash: "test-query",
+  progress: null,
   dataVersion,
   stale: false,
   running: false,
@@ -123,6 +125,7 @@ test("one scheduled cycle downloads each distinct JQL once even with many dashbo
     sync.start();
     sync.start();
     await done;
+    await new Promise<void>((resolve) => setImmediate(resolve));
     await sync.stop();
     assert.equal(calls.length, 2);
     assert.equal(new Set(calls).size, 2);
@@ -156,6 +159,7 @@ test("a failed query shared by many dashboards is not downloaded again within th
   try {
     sync.start();
     await done;
+    await new Promise<void>((resolve) => setImmediate(resolve));
     await sync.stop();
     assert.equal(calls, 1);
     assert.ok(

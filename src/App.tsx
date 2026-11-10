@@ -1519,7 +1519,9 @@ export default function App() {
             <div className="sync-state">
               <span className={`dot ${status?.error ? "amber" : "green"}`} />
               {refreshing || status?.running
-                ? "Синхронизация…"
+                ? status?.progress
+                  ? `Загружено: ${status.progress.loadedIssues.toLocaleString("ru")}${status.progress.total !== null ? ` из ${status.progress.total.toLocaleString("ru")}` : " задач"} · страница ${status.progress.page}`
+                  : "Синхронизация…"
                 : status?.lastSuccess
                   ? `Обновлено ${formatDate(status.lastSuccess, status.timezone, true)}`
                   : "Ожидаем первую синхронизацию"}

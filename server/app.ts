@@ -75,6 +75,7 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     sync.remember(previous.id);
     const dashboard = store.saveDashboard(input, req.params.id);
     res.json(dashboard);
+    sync.cancelUnused();
     // Jira labels are evaluated against cached issues. Only a changed query
     // (or a demo dataset definition) needs another source download.
     if (previousQuery !== sync.configuration(dashboard.id).source)

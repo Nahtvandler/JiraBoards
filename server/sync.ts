@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { jiraLogger, errorDetails } from "./diagnostics.ts";
-import { configForSource, type Config } from "./config.ts";
-import type { Dashboard, Issue, SyncStatus } from "../shared/model.ts";
+import { configForSource, jqlFingerprint, type Config } from "./config.ts";
+import type {
+  Dashboard,
+  Issue,
+  SyncStatus,
+  SyncProgress,
+} from "../shared/model.ts";
 import { demoIssues } from "./demo.ts";
 import { fetchJira } from "./jira.ts";
 import type { Store } from "./store.ts";
@@ -13,6 +18,8 @@ export class DashboardNotFound extends Error {}
 
 export class SyncService {
   private pending = new Map<string, Promise<void>>();
+  private controllers = new Map<string, AbortController>();
+  private progress = new Map<string, SyncProgress>();
   private timer?: ReturnType<typeof setInterval>;
   private stopped = false;
   private started = false;
@@ -20,7 +27,7 @@ export class SyncService {
   constructor(
     private store: Store,
     private config: Config,
-    private loader?: (config: Config) => Promise<Issue[]>,
+    private loader?: (config: Config, signal?: AbortSignal) => Promise<Issue[]>,
   ) {}
 
   private dashboard(id?: string): Dashboard {
@@ -36,6 +43,18 @@ export class SyncService {
   private activeSource(id: string, config: Config): string {
     if (this.store.state(config.source).lastSuccess) return config.source;
     return this.store.cachedSource(id, config.connectionKey) ?? config.source;
+  }
+  cancelUnused() {
+    const wanted = new Set(
+      this.store
+        .dashboards()
+        .map((d) => configForSource(this.config, d.source).source),
+    );
+    for (const [key, controller] of this.controllers)
+      if (!wanted.has(key) && !controller.signal.aborted)
+        controller.abort(
+          new DOMException("Dashboard JQL changed", "AbortError"),
+        );
   }
   remember(id: string) {
     const config = this.configuration(id),
@@ -53,6 +72,10 @@ export class SyncService {
       config = this.configuration(dashboard.id);
     const active = this.activeSource(dashboard.id, config);
     return {
+      queryHash: jqlFingerprint(config.JIRA_JQL),
+      progress: this.pending.has(config.source)
+        ? (this.progress.get(config.source) ?? null)
+        : null,
       dataVersion: `${active}:${this.store.state(active).lastSuccess ?? "empty"}`,
       dashboardId: dashboard.id,
       stale: active !== config.source,
@@ -72,8 +95,17 @@ export class SyncService {
     const dashboard = this.dashboard(id),
       config = this.configuration(dashboard.id);
     if (this.stopped) return this.status(dashboard.id);
+    this.cancelUnused();
+    if (this.controllers.get(config.source)?.signal.aborted) {
+      await this.pending.get(config.source);
+      return this.configuration(dashboard.id).source === config.source
+        ? this.run(dashboard.id, trigger)
+        : this.status(dashboard.id);
+    }
     let pending = this.pending.get(config.source);
     if (!pending) {
+      const controller = new AbortController();
+      this.controllers.set(config.source, controller);
       pending = Promise.resolve()
         .then(async () => {
           const started = Date.now(),
@@ -82,6 +114,7 @@ export class SyncService {
             syncId,
             dashboardId: dashboard.id,
             source: config.source.slice(0, 12),
+            queryHash: jqlFingerprint(config.JIRA_JQL),
           });
           log.info("sync.started", {
             trigger,
@@ -91,16 +124,33 @@ export class SyncService {
           });
           try {
             const issues = this.loader
-              ? await this.loader(config)
+              ? await this.loader(config, controller.signal)
               : config.DATA_MODE === "demo"
                 ? demoIssues(config.REPORT_TIMEZONE, config.aiLabels)
-                : await fetchJira(config, fetch, { logger: log });
+                : await fetchJira(config, fetch, {
+                    logger: log,
+                    signal: controller.signal,
+                    onProgress: (value) => {
+                      if (!controller.signal.aborted)
+                        this.progress.set(config.source, value);
+                    },
+                  });
+            controller.signal.throwIfAborted();
             this.store.success(config.source, issues);
             log.info("sync.completed", {
               issues: issues.length,
               elapsedMs: Date.now() - started,
             });
           } catch (error) {
+            if (controller.signal.aborted) {
+              log.info("sync.cancelled", {
+                reason: this.stopped
+                  ? "server-stopping"
+                  : "query-no-longer-used",
+                elapsedMs: Date.now() - started,
+              });
+              return;
+            }
             log.error("sync.failed", {
               elapsedMs: Date.now() - started,
               causes: errorDetails(error),
@@ -113,7 +163,11 @@ export class SyncService {
             );
           }
         })
-        .finally(() => this.pending.delete(config.source));
+        .finally(() => {
+          this.pending.delete(config.source);
+          this.controllers.delete(config.source);
+          this.progress.delete(config.source);
+        });
       this.pending.set(config.source, pending);
     }
     await pending;
@@ -133,7 +187,7 @@ export class SyncService {
       .then(async () => {
         const grouped = new Map<string, string[]>();
         for (const dashboard of this.store.dashboards()) {
-          const key = this.configuration(dashboard.id).source;
+          const key = configForSource(this.config, dashboard.source).source;
           const ids = grouped.get(key) ?? [];
           ids.push(dashboard.id);
           grouped.set(key, ids);
@@ -177,6 +231,8 @@ export class SyncService {
     this.started = false;
     this.stopped = true;
     clearInterval(this.timer);
+    for (const controller of this.controllers.values())
+      controller.abort(new DOMException("Server stopping", "AbortError"));
     if (this.scheduled) await this.scheduled;
     await Promise.allSettled([...this.pending.values()]);
   }

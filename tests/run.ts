@@ -7,3 +7,4 @@ import "./dashboard-source.test.ts";
 import "./diagnostics.test.ts";
 import "./dev-reload.test.ts";
 import "./metadata-refresh.test.ts";
+import "./pagination-scope.test.ts";

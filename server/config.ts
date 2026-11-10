@@ -13,6 +13,10 @@ const schema = z.object({
   LOG_LEVEL: z
     .enum(["debug", "info", "warn", "error", "silent"])
     .default("info"),
+  JIRA_LOG_JQL: z
+    .enum(["0", "1"])
+    .default("0")
+    .transform((value) => value === "1"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   HOST: z.string().default("127.0.0.1"),
   DB_PATH: z.string().default("./data/dashboard.sqlite"),
@@ -143,4 +147,8 @@ export function configForSource(
     )
     .digest("hex");
   return { ...config, JIRA_JQL: settings.jql, aiLabels, source };
+}
+
+export function jqlFingerprint(jql: string) {
+  return createHash("sha256").update(jql).digest("hex").slice(0, 12);
 }

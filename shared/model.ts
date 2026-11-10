@@ -158,7 +158,16 @@ export const drillSchema = z.object({
   group: z.string().max(300).optional(),
 });
 export type Drill = z.infer<typeof drillSchema>;
+export type SyncProgress = {
+  page: number;
+  pageIssues: number;
+  newIssues: number;
+  loadedIssues: number;
+  total: number | null;
+};
 export type SyncStatus = {
+  queryHash: string;
+  progress: SyncProgress | null;
   dataVersion: string;
   dashboardId: string;
   stale: boolean;
