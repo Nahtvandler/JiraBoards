@@ -35,6 +35,7 @@
     "typescript": "^5.9.3"
   },
   "overrides": {
-    "qs": "6.17.0"
+    "qs": "6.17.0",
+    "encodeurl": "2.0.0"
   }
 }
