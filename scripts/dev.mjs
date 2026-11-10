@@ -9,7 +9,6 @@ import {
   htmlTemplate,
   root,
   serverOptions,
-  signalBrowserBuild,
   writeHtml,
 } from "./build-config.mjs";
 
@@ -22,6 +21,7 @@ const { values } = parseArgs({
 });
 const env = {
   ...process.env,
+  APP_DEV_RELOAD: "1",
   ...(values.host ? { HOST: values.host } : {}),
   ...(values.port ? { PORT: values.port } : {}),
 };
@@ -84,7 +84,7 @@ try {
         name: "browser-reload",
         setup(build) {
           build.onEnd(async (result) => {
-            if (!result.errors.length) await signalBrowserBuild();
+            if (!result.errors.length) await writeHtml(true);
           });
         },
       },
@@ -111,7 +111,6 @@ try {
   });
   contexts.push(api);
   await Promise.all(contexts.map((ctx) => ctx.rebuild()));
-  await writeHtml(true);
   await Promise.all(contexts.map((ctx) => ctx.watch()));
   watchFile(htmlTemplate, { interval: 500 }, () => {
     void writeHtml(true).catch((error) =>

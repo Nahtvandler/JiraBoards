@@ -1,6 +1,12 @@
 import { DateTime } from "luxon";
 import type { Config } from "./config.ts";
 import type { Issue } from "../shared/model.ts";
+import {
+  jiraLogger,
+  connectionFailure,
+  errorDetails,
+  type DiagnosticLogger,
+} from "./diagnostics.ts";
 
 type JiraIssue = { id: string; key: string; fields: Record<string, unknown> };
 const textValue = (value: unknown): string | null => {
@@ -62,7 +68,13 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function fetchJira(
   config: Config,
   fetcher: typeof fetch = fetch,
+  options: {
+    logger?: DiagnosticLogger;
+    wait?: (ms: number) => Promise<unknown>;
+  } = {},
 ): Promise<Issue[]> {
+  const log = options.logger ?? jiraLogger(config);
+  const wait = options.wait ?? pause;
   const fields = [
     "summary",
     "project",
@@ -97,8 +109,18 @@ export async function fetchJira(
           : {}
         : { startAt }),
     };
+    const request = {
+      method: "POST",
+      url: `${config.JIRA_URL}${path}`,
+      jiraType: config.JIRA_TYPE,
+      page: page + 1,
+      ...(config.JIRA_TYPE === "datacenter" ? { startAt } : {}),
+      timeoutMs: 30000,
+    };
     let response: Response | undefined;
     for (let attempt = 0; attempt < 3; attempt++) {
+      const started = Date.now();
+      log.debug("jira.request", { ...request, attempt: attempt + 1 });
       try {
         response = await fetcher(`${config.JIRA_URL}${path}`, {
           method: "POST",
@@ -111,13 +133,38 @@ export async function fetchJira(
           body: JSON.stringify(payload),
           signal: AbortSignal.timeout(30000),
         });
-      } catch {
+      } catch (error) {
+        const delayMs = 500 * 2 ** attempt;
+        log.warn("jira.connection_failed", {
+          ...request,
+          attempt: attempt + 1,
+          elapsedMs: Date.now() - started,
+          retrying: attempt < 2,
+          ...(attempt < 2 ? { retryInMs: delayMs } : {}),
+          causes: errorDetails(error),
+          proxyConfigured: Boolean(
+            process.env.HTTPS_PROXY ||
+            process.env.HTTP_PROXY ||
+            process.env.https_proxy ||
+            process.env.http_proxy,
+          ),
+          extraCaConfigured: Boolean(process.env.NODE_EXTRA_CA_CERTS),
+        });
         if (attempt < 2) {
-          await pause(500 * 2 ** attempt);
+          await wait(delayMs);
           continue;
         }
-        throw new Error("Jira недоступна: проверьте адрес, сеть и TLS.");
+        throw new Error(connectionFailure(error), { cause: error });
       }
+      log.debug("jira.response", {
+        ...request,
+        attempt: attempt + 1,
+        status: response.status,
+        elapsedMs: Date.now() - started,
+        requestId:
+          response.headers.get("x-arequestid") ??
+          response.headers.get("x-request-id"),
+      });
       if (response.ok) break;
       if ((response.status === 429 || response.status >= 500) && attempt < 2) {
         const retry = response.headers.get("retry-after");
@@ -126,14 +173,41 @@ export async function fetchJira(
             ? Number(retry) * 1000
             : Date.parse(retry) - Date.now()
           : 1000 * 2 ** attempt;
+        const retryInMs = Math.min(
+          30000,
+          Math.max(0, Number.isFinite(delay) ? delay : 1000),
+        );
+        log.warn("jira.http_retry", {
+          ...request,
+          attempt: attempt + 1,
+          status: response.status,
+          retryInMs,
+        });
         await response.body?.cancel();
-        await pause(
-          Math.min(30000, Math.max(0, Number.isFinite(delay) ? delay : 1000)),
-        );
-      } else
+        await wait(retryInMs);
+      } else {
+        log.error("jira.http_failed", {
+          ...request,
+          attempt: attempt + 1,
+          status: response.status,
+          requestId:
+            response.headers.get("x-arequestid") ??
+            response.headers.get("x-request-id"),
+          loginReason: response.headers.get("x-seraph-loginreason"),
+          contentType: response.headers.get("content-type"),
+        });
+        const hint =
+          response.status === 401
+            ? "Проверьте срок действия токена и способ авторизации."
+            : response.status === 403
+              ? "Проверьте права учётной записи и ограничения Jira/прокси."
+              : response.status === 400
+                ? "Проверьте JQL и названия полей/проектов."
+                : "Проверьте доступность Jira и настройки прокси.";
         throw new Error(
-          `Ошибка Jira HTTP ${response.status}. Проверьте доступ и JQL. Последние успешные данные сохранены.`,
+          `Ошибка Jira HTTP ${response.status}. ${hint} Последние успешные данные сохранены.`,
         );
+      }
     }
     if (!response?.ok)
       throw new Error("Jira не ответила после повторных попыток.");
@@ -145,8 +219,25 @@ export async function fetchJira(
     };
     try {
       data = await response.json();
-    } catch {
-      throw new Error("Jira вернула некорректный JSON.");
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        const contentType = response.headers.get("content-type");
+        log.error("jira.invalid_json", {
+          ...request,
+          status: response.status,
+          contentType,
+        });
+        throw new Error(
+          contentType?.includes("text/html")
+            ? "Jira вернула HTML вместо JSON. Проверьте JIRA_URL, путь /jira и вход через SSO."
+            : "Jira вернула некорректный JSON. Подробности в серверной консоли.",
+        );
+      }
+      log.error("jira.body_failed", {
+        ...request,
+        causes: errorDetails(error),
+      });
+      throw new Error(connectionFailure(error), { cause: error });
     }
     if (!data || typeof data !== "object")
       throw new Error("Некорректный ответ Jira.");
@@ -156,6 +247,11 @@ export async function fetchJira(
       const issue = normalizeIssue(raw, config);
       issues.set(issue.id, issue);
     }
+    log.debug("jira.page_loaded", {
+      ...request,
+      pageIssues: data.issues.length,
+      loadedIssues: issues.size,
+    });
     if (config.JIRA_TYPE === "cloud") {
       if (data.isLast === true) return [...issues.values()];
       if (!data.nextPageToken) {

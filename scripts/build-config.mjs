@@ -1,5 +1,13 @@
-import { copyFile, mkdir, rm, writeFile, readFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  rm,
+  writeFile,
+  readFile,
+  rename,
+} from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
 export const root = fileURLToPath(new URL("../", import.meta.url));
@@ -53,39 +61,47 @@ export const serverOptions = {
   logLevel: "info",
 };
 
-// Same-origin polling is used only in development. No extra runtime package or
-// WebSocket/proxy server is needed. Successful builds change this revision.
-const reloadClient = `<script>
+// One same-origin SSE connection, emitted only into development HTML.
+// The expected revision also catches changes made while the API restarts.
+function reloadClient(revision) {
+  return `<script>
 (() => {
-  let revision;
-  setInterval(async () => {
+  const revision = ${JSON.stringify(revision)};
+  const events = new EventSource('/__dev/events');
+  events.addEventListener('revision', event => {
     try {
-      const response = await fetch('/dev-version.json', { cache: 'no-store' });
-      if (!response.ok) return;
-      const next = (await response.json()).revision;
-      if (revision && next !== revision) location.reload();
-      revision = next;
-    } catch { /* The API may be restarting after a server edit. */ }
-  }, 1000);
+      if (JSON.parse(event.data).revision !== revision) {
+        events.close();
+        location.reload();
+      }
+    } catch { /* Ignore malformed events while the dev server restarts. */ }
+  });
+  window.addEventListener('pagehide', () => events.close(), { once: true });
 })();
 </script>`;
-
-export async function signalBrowserBuild() {
-  await writeFile(
-    resolve(output, "dev-version.json"),
-    JSON.stringify({ revision: `${Date.now()}-${Math.random()}` }),
-  );
 }
 
-export async function writeHtml(development = false) {
-  if (!development) {
-    await copyFile(htmlTemplate, resolve(output, "index.html"));
-    return;
-  }
+let htmlWrite = Promise.resolve();
+
+async function writeDevelopmentHtml() {
+  const revision = randomUUID();
   const html = await readFile(htmlTemplate, "utf8");
   await writeFile(
     resolve(output, "index.html"),
-    html.replace("</body>", `${reloadClient}</body>`),
+    html.replace("</body>", `${reloadClient(revision)}</body>`),
   );
-  await signalBrowserBuild();
+  const serverOutput = resolve(root, "dist-server");
+  await mkdir(serverOutput, { recursive: true });
+  const temporary = resolve(serverOutput, `dev-reload-${revision}.tmp`);
+  await writeFile(temporary, JSON.stringify({ revision }));
+  await rename(temporary, resolve(serverOutput, "dev-reload.json"));
+}
+
+export function writeHtml(development = false) {
+  if (!development)
+    return copyFile(htmlTemplate, resolve(output, "index.html"));
+  // HTML and its revision must be published together even when source and
+  // template watchers finish concurrently, otherwise a reload loop is possible.
+  htmlWrite = htmlWrite.catch(() => {}).then(writeDevelopmentHtml);
+  return htmlWrite;
 }

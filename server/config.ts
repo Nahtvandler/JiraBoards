@@ -10,6 +10,9 @@ import {
 import { labelsFromSource } from "../shared/ai.ts";
 const schema = z.object({
   DATA_MODE: z.enum(["demo", "jira"]).default("demo"),
+  LOG_LEVEL: z
+    .enum(["debug", "info", "warn", "error", "silent"])
+    .default("info"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   HOST: z.string().default("127.0.0.1"),
   DB_PATH: z.string().default("./data/dashboard.sqlite"),

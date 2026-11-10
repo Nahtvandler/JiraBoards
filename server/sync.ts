@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { jiraLogger, errorDetails } from "./diagnostics.ts";
 import { configForSource, type Config } from "./config.ts";
 import type { Dashboard, Issue, SyncStatus } from "../shared/model.ts";
 import { demoIssues } from "./demo.ts";
@@ -69,17 +71,39 @@ export class SyncService {
     if (!pending) {
       pending = Promise.resolve()
         .then(async () => {
+          const started = Date.now(),
+            syncId = randomUUID();
+          const log = jiraLogger(config, {
+            syncId,
+            dashboardId: dashboard.id,
+            source: config.source.slice(0, 12),
+          });
+          log.info("sync.started", {
+            mode: config.DATA_MODE,
+            jiraType: config.JIRA_TYPE,
+            ...(config.DATA_MODE === "jira" ? { url: config.JIRA_URL } : {}),
+          });
           try {
             const issues = this.loader
               ? await this.loader(config)
               : config.DATA_MODE === "demo"
                 ? demoIssues(config.REPORT_TIMEZONE, config.aiLabels)
-                : await fetchJira(config);
+                : await fetchJira(config, fetch, { logger: log });
             this.store.success(config.source, issues);
+            log.info("sync.completed", {
+              issues: issues.length,
+              elapsedMs: Date.now() - started,
+            });
           } catch (error) {
+            log.error("sync.failed", {
+              elapsedMs: Date.now() - started,
+              causes: errorDetails(error),
+            });
             this.store.failure(
               config.source,
-              error instanceof Error ? error.message : "Ошибка синхронизации",
+              log.redact(
+                error instanceof Error ? error.message : "Ошибка синхронизации",
+              ),
             );
           }
         })
