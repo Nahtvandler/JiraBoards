@@ -301,3 +301,74 @@ test("a query still used by another dashboard is allowed to finish without repla
     store.close();
   }
 });
+
+test("search request logs include the sent JSON body when enabled and redact Cloud pagination tokens", async () => {
+  for (const jiraType of ["datacenter", "cloud"] as const) {
+    const c = {
+      ...config(),
+      JIRA_TYPE: jiraType,
+      JIRA_LOG_JQL: true,
+      LOG_LEVEL: "debug" as const,
+    };
+    const sent: Record<string, unknown>[] = [],
+      requests: Record<string, unknown>[] = [];
+    const nextToken = "private-pagination-token";
+    const logger = jiraLogger(c, {}, (_level, event, fields) => {
+      if (event === "jira.request") requests.push(fields);
+    });
+    await fetchJira(
+      c,
+      (async (_url, init) => {
+        const body = JSON.parse(init!.body as string);
+        sent.push(body);
+        return Response.json(
+          jiraType === "datacenter"
+            ? {
+                total: 2,
+                startAt: sent.length - 1,
+                issues: [raw(String(sent.length))],
+              }
+            : sent.length === 1
+              ? { isLast: false, nextPageToken: nextToken, issues: [raw("1")] }
+              : { isLast: true, issues: [raw("2")] },
+        );
+      }) as typeof fetch,
+      { logger },
+    );
+    assert.equal(requests.length, 2);
+    for (const [index, request] of requests.entries()) {
+      assert.equal(request.method, "POST");
+      assert.equal(
+        request.url,
+        c.JIRA_URL +
+          (jiraType === "datacenter"
+            ? "/rest/api/2/search"
+            : "/rest/api/3/search/jql"),
+      );
+      const expected = {
+        ...sent[index],
+        ...(sent[index].nextPageToken ? { nextPageToken: "[redacted]" } : {}),
+      };
+      assert.deepEqual(request.body, expected);
+      assert.ok(!("headers" in request));
+    }
+    assert.ok(!JSON.stringify(requests).includes(c.JIRA_TOKEN));
+    assert.ok(!JSON.stringify(requests).includes(nextToken));
+    const hidden: Record<string, unknown>[] = [];
+    await fetchJira(
+      { ...c, JIRA_LOG_JQL: false },
+      (async () =>
+        Response.json(
+          jiraType === "datacenter"
+            ? { total: 0, issues: [] }
+            : { isLast: true, issues: [] },
+        )) as typeof fetch,
+      {
+        logger: jiraLogger(c, {}, (_level, event, fields) => {
+          if (event === "jira.request") hidden.push(fields);
+        }),
+      },
+    );
+    assert.ok(hidden.every((request) => !("body" in request)));
+  }
+});

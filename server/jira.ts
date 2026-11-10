@@ -137,7 +137,11 @@ export async function fetchJira(
     let response: Response | undefined;
     for (let attempt = 0; attempt < 3; attempt++) {
       const started = Date.now();
-      log.debug("jira.request", { ...request, attempt: attempt + 1 });
+      log.debug("jira.request", {
+        ...request,
+        attempt: attempt + 1,
+        ...(config.JIRA_LOG_JQL ? { body: payload } : {}),
+      });
       try {
         response = await fetcher(`${config.JIRA_URL}${path}`, {
           method: "POST",
