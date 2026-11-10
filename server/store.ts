@@ -9,6 +9,7 @@ import {
   type SourceSettings,
   dashboardInputSchema,
   type Dashboard,
+  type DeletedDashboard,
   type DashboardInput,
   type Issue,
 } from "../shared/model.ts";
@@ -20,10 +21,17 @@ export class Store {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS dashboards (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS dashboards (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT);
       CREATE TABLE IF NOT EXISTS issues (source TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(source,id));
       CREATE TABLE IF NOT EXISTS sync_state (source TEXT PRIMARY KEY, last_success TEXT, error TEXT);
       CREATE TABLE IF NOT EXISTS dashboard_cache (dashboard_id TEXT PRIMARY KEY, connection_key TEXT NOT NULL, source TEXT NOT NULL);`);
+    if (
+      !this.db
+        .prepare("PRAGMA table_info(dashboards)")
+        .all()
+        .some((column) => column.name === "deleted_at")
+    )
+      this.db.exec("ALTER TABLE dashboards ADD COLUMN deleted_at TEXT");
     // Import legacy environment defaults once, keeping saved dashboard settings authoritative.
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -46,21 +54,46 @@ export class Store {
     if (!this.db.prepare("SELECT COUNT(*) as n FROM dashboards").get()!.n)
       this.saveDashboard(defaultDashboard());
   }
+  private readDashboard(row: Record<string, unknown>): Dashboard {
+    const input = dashboardInputSchema.parse(JSON.parse(row.payload as string));
+    return {
+      ...input,
+      source: input.source ?? this.sourceDefaults,
+      id: row.id as string,
+      updatedAt: row.updated_at as string,
+    };
+  }
   dashboards(): Dashboard[] {
     return this.db
-      .prepare("SELECT * FROM dashboards ORDER BY rowid")
+      .prepare(
+        "SELECT * FROM dashboards WHERE deleted_at IS NULL ORDER BY rowid",
+      )
       .all()
-      .map((r) => {
-        const input = dashboardInputSchema.parse(
-          JSON.parse(r.payload as string),
-        );
-        return {
-          ...input,
-          source: input.source ?? this.sourceDefaults,
-          id: r.id as string,
-          updatedAt: r.updated_at as string,
-        };
-      });
+      .map((row) => this.readDashboard(row));
+  }
+  deletedDashboards(): DeletedDashboard[] {
+    return this.db
+      .prepare(
+        "SELECT * FROM dashboards WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC,rowid DESC",
+      )
+      .all()
+      .map((row) => ({
+        ...this.readDashboard(row),
+        deletedAt: row.deleted_at as string,
+      }));
+  }
+  deleteDashboard(id: string): boolean {
+    return (
+      this.db
+        .prepare(
+          "UPDATE dashboards SET deleted_at=? WHERE id=? AND deleted_at IS NULL",
+        )
+        .run(new Date().toISOString(), id).changes > 0
+    );
+  }
+  restoreDashboard(id: string): Dashboard | undefined {
+    this.db.prepare("UPDATE dashboards SET deleted_at=NULL WHERE id=?").run(id);
+    return this.dashboard(id);
   }
   dashboard(id: string) {
     return this.dashboards().find((d) => d.id === id);

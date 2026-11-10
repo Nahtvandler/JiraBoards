@@ -12,7 +12,7 @@ import { fetchJira } from "./jira.ts";
 import type { Store } from "./store.ts";
 
 type SyncTrigger =
-  "manual" | "startup" | "interval" | "settings" | "new-dashboard";
+  "manual" | "startup" | "interval" | "settings" | "new-dashboard" | "restore";
 
 export class DashboardNotFound extends Error {}
 
@@ -68,8 +68,13 @@ export class SyncService {
     return this.store.issues(this.activeSource(dashboard.id, config));
   }
   status(id?: string): SyncStatus {
-    const dashboard = this.dashboard(id),
-      config = this.configuration(dashboard.id);
+    const dashboard = this.dashboard(id);
+    return this.snapshotStatus(
+      dashboard,
+      configForSource(this.config, dashboard.source),
+    );
+  }
+  private snapshotStatus(dashboard: Dashboard, config: Config): SyncStatus {
     const active = this.activeSource(dashboard.id, config);
     return {
       queryHash: jqlFingerprint(config.JIRA_JQL),
@@ -98,6 +103,8 @@ export class SyncService {
     this.cancelUnused();
     if (this.controllers.get(config.source)?.signal.aborted) {
       await this.pending.get(config.source);
+      if (!this.store.dashboard(dashboard.id))
+        return this.snapshotStatus(dashboard, config);
       return this.configuration(dashboard.id).source === config.source
         ? this.run(dashboard.id, trigger)
         : this.status(dashboard.id);
@@ -171,6 +178,8 @@ export class SyncService {
       this.pending.set(config.source, pending);
     }
     await pending;
+    if (!this.store.dashboard(dashboard.id))
+      return this.snapshotStatus(dashboard, config);
     // An obsolete in-flight query may fill its cache but must not replace a
     // dashboard's current pointer after the user changes its settings.
     if (
@@ -199,7 +208,9 @@ export class SyncService {
             // Start all dashboards for this query together: run() coalesces
             // their download and independently updates each cache pointer.
             await Promise.all(
-              groups[cursor++].map((id) => this.run(id, trigger)),
+              groups[cursor++]
+                .filter((id) => this.store.dashboard(id))
+                .map((id) => this.run(id, trigger)),
             );
           }
         };

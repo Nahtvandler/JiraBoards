@@ -90,6 +90,7 @@ export type Dashboard = DashboardInput & {
   updatedAt: string;
   source: SourceSettings;
 };
+export type DeletedDashboard = Dashboard & { deletedAt: string };
 export const emptyDimensions = { team: "", assignee: "", issueType: "" };
 export const defaultFilters: Filters = { ...emptyDimensions, preset: "90d" };
 export const widgetNames = {

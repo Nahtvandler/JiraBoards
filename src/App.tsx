@@ -14,6 +14,7 @@ import {
   CircleHelp,
   Copy,
   Database,
+  FileDown,
   GripVertical,
   Layers3,
   LayoutDashboard,
@@ -29,6 +30,7 @@ import {
   Sparkles,
   Table2,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -41,6 +43,7 @@ import {
   type AiLabels,
   type AiKind,
   type Dashboard,
+  type DeletedDashboard,
   type DimensionFilters,
   type Drill,
   type Filters,
@@ -1093,6 +1096,16 @@ export default function App() {
     [initialLoading, setInitialLoading] = useState(true),
     [sidebar, setSidebar] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false),
+    [deleteBusy, setDeleteBusy] = useState(false),
+    [trashOpen, setTrashOpen] = useState(false),
+    [trashLoading, setTrashLoading] = useState(false),
+    [deletedDashboards, setDeletedDashboards] = useState<DeletedDashboard[]>(
+      [],
+    ),
+    [restoring, setRestoring] = useState<string>(),
+    [actionError, setActionError] = useState(""),
+    [pdfBusy, setPdfBusy] = useState(false);
   const activeDashboardId = useRef<string | undefined>(undefined);
   const reportKey = (d: Dashboard) =>
     JSON.stringify([d.id, d.source, d.filters, d.widgets, revision]);
@@ -1301,21 +1314,22 @@ export default function App() {
   };
   const saveName = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dashboard) return;
+    if (!dashboard && nameModal !== "new") return;
     setNameBusy(true);
     setError("");
     try {
       await saveQueue.current;
-      if (nameModal === "rename") persist({ ...dashboard, name: name.trim() });
+      if (nameModal === "rename" && dashboard)
+        persist({ ...dashboard, name: name.trim() });
       else {
         const created = await api<Dashboard>("/dashboards", {
           name: name.trim(),
-          source: dashboard.source,
-          filters: nameModal === "new" ? defaultFilters : dashboard.filters,
+          source: dashboard?.source,
+          filters: nameModal === "new" ? defaultFilters : dashboard!.filters,
           widgets:
             nameModal === "new"
               ? []
-              : dashboard.widgets.map((w) => ({
+              : dashboard!.widgets.map((w) => ({
                   ...w,
                   id: crypto.randomUUID(),
                 })),
@@ -1359,6 +1373,106 @@ export default function App() {
   const closeEditor = useCallback(() => setEditing(undefined), []);
   const closeCatalog = useCallback(() => setCatalog(false), []);
   const closeName = useCallback(() => setNameModal(undefined), []);
+  const closeDelete = useCallback(() => {
+    if (!deleteBusy) setDeleteOpen(false);
+  }, [deleteBusy]);
+  const closeTrash = useCallback(() => {
+    if (!restoring) setTrashOpen(false);
+  }, [restoring]);
+  const deleteCurrent = async () => {
+    if (!dashboard || dirty || deleteBusy) return;
+    const id = dashboard.id;
+    setDeleteBusy(true);
+    setActionError("");
+    try {
+      await saveQueue.current;
+      const result = await api<{ dashboards: Dashboard[] }>(
+        `/dashboards/${id}`,
+        {},
+        "DELETE",
+      );
+      ++version.current;
+      ++metaRequest.current;
+      metadata.current!.abort(id);
+      setDashboards(result.dashboards);
+      const next = result.dashboards[0];
+      if (next) {
+        activate(next);
+        localStorage.setItem("ai-pdlc-dashboard", next.id);
+      } else {
+        activeDashboardId.current = undefined;
+        setDashboard(undefined);
+        setReport(undefined);
+        setStatus(undefined);
+        setOptions({ teams: [], assignees: [], issueTypes: [] });
+        localStorage.removeItem("ai-pdlc-dashboard");
+      }
+      setSelection(undefined);
+      setEditing(undefined);
+      setEdit(false);
+      setError("");
+      setReportError("");
+      setDeleteOpen(false);
+    } catch (e) {
+      setActionError((e as Error).message);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+  const openTrash = async () => {
+    setActionError("");
+    setTrashOpen(true);
+    setTrashLoading(true);
+    try {
+      setDeletedDashboards(
+        await api<DeletedDashboard[]>("/dashboards/deleted"),
+      );
+    } catch (e) {
+      setActionError((e as Error).message);
+    } finally {
+      setTrashLoading(false);
+    }
+  };
+  const restoreDashboard = async (id: string) => {
+    if (dirty || restoring) return;
+    setRestoring(id);
+    setActionError("");
+    try {
+      const restored = await api<Dashboard>(`/dashboards/${id}/restore`, {});
+      setDashboards((ds) => [...ds.filter((d) => d.id !== id), restored]);
+      setDeletedDashboards((ds) => ds.filter((d) => d.id !== id));
+      activate(restored);
+      setEdit(false);
+      setError("");
+      setReportError("");
+      localStorage.setItem("ai-pdlc-dashboard", restored.id);
+      setTrashOpen(false);
+    } catch (e) {
+      setActionError((e as Error).message);
+    } finally {
+      setRestoring(undefined);
+    }
+  };
+  const exportPdf = async () => {
+    if (!dashboard || !report || !status || !reportCurrent || dirty || pdfBusy)
+      return;
+    const snapshot = structuredClone({
+      dashboard,
+      report,
+      status,
+      generatedAt: new Date().toISOString(),
+    });
+    setPdfBusy(true);
+    setError("");
+    try {
+      const { printPdfReport } = await import("./pdf-export.ts");
+      await printPdfReport(snapshot);
+    } catch (e) {
+      setError(`Не удалось подготовить PDF: ${(e as Error).message}`);
+    } finally {
+      setPdfBusy(false);
+    }
+  };
   const activeFilters =
     dashboard &&
     (dashboard.filters.team ||
@@ -1423,6 +1537,10 @@ export default function App() {
           <Plus size={16} />
           Новый дашборд
         </button>
+        <button className="new-dashboard" onClick={() => void openTrash()}>
+          <Trash2 size={16} />
+          Удалённые
+        </button>
         <div className="sidebar-bottom">
           <div className="source-info">
             <span className="source-icon">
@@ -1480,6 +1598,7 @@ export default function App() {
                   className="icon-button title-edit"
                   onClick={() => openName("rename")}
                   aria-label="Переименовать дашборд"
+                  disabled={!dashboard}
                 >
                   <Pencil size={15} />
                 </button>
@@ -1487,6 +1606,28 @@ export default function App() {
               <p>Как AI становится частью вашего процесса разработки</p>
             </div>
             <div className="heading-actions">
+              <button
+                className="button"
+                onClick={() => void exportPdf()}
+                disabled={
+                  !dashboard ||
+                  !report ||
+                  !status ||
+                  !reportCurrent ||
+                  dirty ||
+                  !!reportError ||
+                  pdfBusy
+                }
+                title="Отчёт A4 · в диалоге печати выберите «Сохранить в PDF»"
+                aria-label="Экспортировать дашборд в PDF"
+              >
+                {pdfBusy ? (
+                  <LoaderCircle size={16} className="spin" />
+                ) : (
+                  <FileDown size={16} />
+                )}
+                PDF
+              </button>
               <button
                 className="button source-settings-button"
                 onClick={() => setSettingsOpen(true)}
@@ -1513,6 +1654,19 @@ export default function App() {
                 {edit ? <Check size={16} /> : <SlidersHorizontal size={16} />}
                 {edit ? "Готово" : "Настроить"}
               </button>
+              <button
+                className="button danger dashboard-delete"
+                title="Удалить дашборд"
+                aria-label="Удалить дашборд"
+                disabled={!dashboard || dirty || saving || deleteBusy}
+                onClick={() => {
+                  setActionError("");
+                  setDeleteOpen(true);
+                }}
+              >
+                <Trash2 size={16} />
+                Удалить
+              </button>
             </div>
           </div>
           <div className="status-line">
@@ -1530,7 +1684,7 @@ export default function App() {
               <button
                 className="text-button"
                 onClick={() => void syncNow()}
-                disabled={refreshing || status?.running}
+                disabled={!dashboard || refreshing || status?.running}
                 aria-label="Обновить данные"
               >
                 <RefreshCw
@@ -1786,14 +1940,38 @@ export default function App() {
           )}
           {!initialLoading && !dashboard && (
             <div className="dashboard-empty card">
-              <h2>Не удалось загрузить дашборд</h2>
-              <p>Проверьте соединение с сервером.</p>
-              <button
-                className="button"
-                onClick={() => window.location.reload()}
-              >
-                Повторить
-              </button>
+              <h2>
+                {error ? "Не удалось загрузить дашборды" : "Пока нет дашбордов"}
+              </h2>
+              <p>
+                {error
+                  ? "Проверьте соединение с сервером."
+                  : "Создайте новый или восстановите удалённый."}
+              </p>
+              <div className="empty-actions">
+                {error ? (
+                  <button
+                    className="button"
+                    onClick={() => window.location.reload()}
+                  >
+                    Повторить
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      className="button primary"
+                      onClick={() => openName("new")}
+                    >
+                      <Plus size={16} />
+                      Создать дашборд
+                    </button>
+                    <button className="button" onClick={() => void openTrash()}>
+                      <Undo2 size={16} />
+                      Восстановить
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           )}
           <footer className="page-footer">
@@ -1812,6 +1990,118 @@ export default function App() {
           </footer>
         </main>
       </div>
+      {deleteOpen && dashboard && (
+        <DialogFrame title="Удалить дашборд?" onClose={closeDelete}>
+          <div className="drawer-content">
+            <p className="delete-description">
+              «{dashboard.name}» переместится в раздел «Удалённые». Его можно
+              будет восстановить вместе с настройками и виджетами.
+            </p>
+            <div className="info-note">
+              <CircleHelp size={17} />
+              <span>
+                Задачи в Jira останутся на месте. Неиспользуемая выгрузка этого
+                дашборда остановится.
+              </span>
+            </div>
+            {actionError && (
+              <p className="action-error" role="alert">
+                {actionError}
+              </p>
+            )}
+            <div className="drawer-actions">
+              <button
+                className="button"
+                disabled={deleteBusy}
+                onClick={closeDelete}
+              >
+                Отмена
+              </button>
+              <button
+                className="button destructive"
+                disabled={deleteBusy}
+                onClick={() => void deleteCurrent()}
+              >
+                {deleteBusy ? (
+                  <LoaderCircle size={16} className="spin" />
+                ) : (
+                  <Trash2 size={16} />
+                )}
+                Удалить дашборд
+              </button>
+            </div>
+          </div>
+        </DialogFrame>
+      )}
+      {trashOpen && (
+        <DialogFrame title="Удалённые дашборды" onClose={closeTrash}>
+          <div className="drawer-content">
+            <p className="muted">
+              Восстановление возвращает название, виджеты, фильтры и настройки
+              источника.
+            </p>
+            {actionError && (
+              <p className="action-error" role="alert">
+                {actionError}
+                <button
+                  className="text-button"
+                  onClick={() => void openTrash()}
+                >
+                  Повторить
+                </button>
+              </p>
+            )}
+            {dirty && (
+              <p className="action-error">
+                Перед восстановлением дождитесь сохранения текущего дашборда.
+              </p>
+            )}
+            {trashLoading ? (
+              <p className="trash-loading">
+                <LoaderCircle size={18} className="spin" />
+                Загружаем…
+              </p>
+            ) : (
+              <div className="trash-list">
+                {!deletedDashboards.length && !actionError && (
+                  <div className="trash-empty">
+                    <Trash2 size={30} />
+                    <h3>Здесь пока пусто</h3>
+                    <p>Удалённые дашборды появятся в этом списке.</p>
+                  </div>
+                )}
+                {deletedDashboards.map((d) => (
+                  <div className="trash-item" key={d.id}>
+                    <div>
+                      <strong>{d.name}</strong>
+                      <small>
+                        Удалён{" "}
+                        {formatDate(
+                          d.deletedAt,
+                          status?.timezone ?? "Europe/Moscow",
+                          true,
+                        )}
+                      </small>
+                    </div>
+                    <button
+                      className="button"
+                      disabled={!!restoring || dirty}
+                      onClick={() => void restoreDashboard(d.id)}
+                    >
+                      {restoring === d.id ? (
+                        <LoaderCircle size={15} className="spin" />
+                      ) : (
+                        <Undo2 size={15} />
+                      )}
+                      Восстановить
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </DialogFrame>
+      )}
       {catalog && dashboard && (
         <DialogFrame title="Добавить виджет" onClose={closeCatalog}>
           <div className="drawer-content">

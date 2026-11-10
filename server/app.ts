@@ -55,6 +55,32 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     });
   });
   app.get("/api/dashboards", (_req, res) => res.json(store.dashboards()));
+  app.get("/api/dashboards/deleted", (_req, res) =>
+    res.json(store.deletedDashboards()),
+  );
+  app.delete("/api/dashboards/:id", (req, res) => {
+    const dashboard = store.dashboard(req.params.id);
+    if (!dashboard || !store.deleteDashboard(dashboard.id)) {
+      res.status(404).json({ error: "Дашборд не найден." });
+      return;
+    }
+    sync.cancelUnused();
+    res.json({
+      deleted: { id: dashboard.id, name: dashboard.name },
+      dashboards: store.dashboards(),
+    });
+  });
+  app.post("/api/dashboards/:id/restore", (req, res) => {
+    const dashboard = store.restoreDashboard(req.params.id);
+    if (!dashboard) {
+      res.status(404).json({ error: "Дашборд не найден." });
+      return;
+    }
+    res.json(dashboard);
+    const status = sync.status(dashboard.id);
+    if (status.stale || !status.lastSuccess)
+      void sync.run(dashboard.id, "restore");
+  });
   app.post("/api/dashboards", (req, res) => {
     const input = dashboardInputSchema.parse(req.body);
     range(input.filters, config.REPORT_TIMEZONE);

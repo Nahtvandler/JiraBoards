@@ -8,3 +8,5 @@ import "./diagnostics.test.ts";
 import "./dev-reload.test.ts";
 import "./metadata-refresh.test.ts";
 import "./pagination-scope.test.ts";
+import "./dashboard-lifecycle.test.ts";
+import "./pdf-report.test.ts";
