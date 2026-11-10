@@ -1874,3 +1874,61 @@ tbody tr:last-child td {
     transition: none !important;
   }
 }
+
+.method-select {
+  max-width: 102px;
+  border: 1px solid #e7ecf5;
+  border-radius: 5px;
+  padding: 5px 6px;
+  background: #f9fbff;
+  color: #6c83ad;
+  font-size: 9px;
+}
+.ai-breakdown {
+  margin-top: 16px;
+  padding-top: 5px;
+  border-top: 1px solid #edf0f5;
+}
+.ai-breakdown > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  width: 100%;
+  padding: 10px 0;
+  text-align: left;
+  border-bottom: 1px solid #f0f2f6;
+}
+.ai-breakdown > button:hover {
+  color: var(--blue);
+}
+.ai-breakdown strong {
+  font-size: 11px;
+  font-weight: 700;
+}
+.ai-breakdown small {
+  display: block;
+  margin-top: 4px;
+  color: #96a3b9;
+  font-size: 9px;
+  line-height: 1.5;
+}
+.ai-breakdown .breakdown-numbers {
+  text-align: right;
+}
+.ai-breakdown .breakdown-numbers strong {
+  color: var(--blue);
+  font-size: 16px;
+}
+.ai-breakdown > small {
+  padding-top: 8px;
+}
+.widget-kpi .card-heading {
+  flex-wrap: wrap;
+}
+.widget-kpi .help-tip {
+  width: 290px;
+}
+.issue-key {
+  flex-wrap: wrap;
+}

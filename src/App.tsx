@@ -36,6 +36,8 @@ import {
   defaultFilters,
   emptyDimensions,
   newWidget,
+  type AiLabels,
+  type AiKind,
   type Dashboard,
   type DimensionFilters,
   type Drill,
@@ -47,6 +49,13 @@ import {
   type Widget,
   type WidgetReport,
 } from "../shared/model.ts";
+import {
+  aiKindNames,
+  aiKindDescriptions,
+  defaultAiLabels,
+  isAi,
+  widgetAiKind,
+} from "../shared/ai.ts";
 import { api } from "./api.ts";
 import { Charts, pct } from "./Charts.tsx";
 
@@ -257,6 +266,7 @@ function WidgetCard({
   onDrop,
   onDrill,
   onScope,
+  onKind,
 }: {
   widget: Widget;
   data?: WidgetReport;
@@ -269,9 +279,12 @@ function WidgetCard({
   onDrop: (id: string) => void;
   onDrill: (drill: Partial<Drill>, title: string) => void;
   onScope: (scope: Widget["scope"]) => void;
+  onKind: (kind: AiKind) => void;
 }) {
   const Icon = icons[widget.type];
   const hasFilter = Object.values(widget.filters).some(Boolean);
+  const aiKind = widgetAiKind(widget),
+    aiName = aiKindNames[aiKind];
   return (
     <section
       className={`card widget widget-${widget.type} ${edit ? "editable" : ""}`}
@@ -344,26 +357,30 @@ function WidgetCard({
             <span className="help-tip">
               AI-задачи / все закрытые за период. Используются текущие метки,
               команда и исполнитель, дата закрытия — resolutiondate. При
-              отсутствии закрытых задач доля не определена.
+              отсутствии закрытых задач доля не определена. Все AI — объединение
+              меток без повторного счёта задач. SDD — вручную с AI, HGSDLC —
+              автономный флоу. Задача с обеими метками входит в оба метода,
+              поэтому сумма методов может превышать общий итог.
             </span>
           </span>
         )}
-        {widget.type === "flow" && (
-          <div className="segmented">
-            <button
-              className={widget.scope === "all" ? "active" : ""}
-              onClick={() => onScope("all")}
-            >
-              Все
-            </button>
-            <button
-              className={widget.scope === "ai" ? "active" : ""}
-              onClick={() => onScope("ai")}
-            >
-              AI PDLC
-            </button>
-          </div>
-        )}
+        <select
+          className="method-select"
+          aria-label={`Метод: ${widget.title}`}
+          value={widget.type === "flow" ? widget.scope : widget.aiKind}
+          onChange={(e) =>
+            widget.type === "flow"
+              ? onScope(e.target.value as Widget["scope"])
+              : onKind(e.target.value as AiKind)
+          }
+        >
+          {widget.type === "flow" && <option value="all">Все задачи</option>}
+          {(["ai", "sdd", "hgsdlc"] as const).map((kind) => (
+            <option key={kind} value={kind}>
+              {aiKindNames[kind]}
+            </option>
+          ))}
+        </select>
       </div>
       {!data ? (
         <div className="widget-loading">
@@ -376,7 +393,7 @@ function WidgetCard({
               <button
                 className="kpi-value"
                 onClick={() =>
-                  onDrill({ aiOnly: true }, "Закрытые задачи · AI PDLC")
+                  onDrill({ aiOnly: true }, `Закрытые задачи · ${aiName}`)
                 }
               >
                 {pct(data.counts.coverage)}
@@ -385,10 +402,11 @@ function WidgetCard({
               <div className="kpi-sub">
                 <button
                   onClick={() =>
-                    onDrill({ aiOnly: true }, "Закрытые задачи · AI PDLC")
+                    onDrill({ aiOnly: true }, `Закрытые задачи · ${aiName}`)
                   }
                 >
-                  <strong>{data.counts.ai}</strong> AI-задач
+                  <strong>{data.counts.ai}</strong>{" "}
+                  {aiName === "Все AI" ? "AI-задач" : `задач ${aiName}`}
                 </button>
                 <span>из</span>
                 <button onClick={() => onDrill({}, "Все закрытые задачи")}>
@@ -400,13 +418,39 @@ function WidgetCard({
               </div>
               <p className="muted">
                 {data.counts.total
-                  ? "Доля задач, выполненных через AI PDLC"
+                  ? `Доля ${aiName} среди всех закрытых задач`
                   : "За выбранный период нет закрытых задач"}
               </p>
+              <div className="ai-breakdown" aria-label="Разбивка по методам AI">
+                {(["sdd", "hgsdlc"] as const).map((kind) => (
+                  <button
+                    key={kind}
+                    onClick={() =>
+                      onDrill(
+                        { aiOnly: true, aiKind: kind },
+                        `Закрытые задачи · ${aiKindNames[kind]}`,
+                      )
+                    }
+                    aria-label={`${aiKindNames[kind]}: ${data.breakdown[kind].ai} задач`}
+                  >
+                    <span>
+                      <strong>{aiKindNames[kind]}</strong>
+                      <small>{aiKindDescriptions[kind]}</small>
+                    </span>
+                    <span className="breakdown-numbers">
+                      <strong>{data.breakdown[kind].ai}</strong>
+                      <small>{pct(data.breakdown[kind].coverage)}</small>
+                    </span>
+                  </button>
+                ))}
+                <small className="muted">
+                  Доли от всех закрытых задач. Методы могут пересекаться.
+                </small>
+              </div>
               <div className="kpi-footer">
                 <span className="dot blue" /> По дате закрытия{" "}
                 <span className="spacer" />
-                <span className="tag">AI PDLC</span>
+                <span className="tag">{aiName}</span>
               </div>
             </div>
           )}
@@ -424,8 +468,8 @@ function WidgetCard({
                   </span>
                   <span className="spacer" />
                   <span className="muted">
-                    {widget.scope === "ai"
-                      ? "Только задачи с AI-меткой"
+                    {widget.scope !== "all"
+                      ? `Выборка: ${aiName}`
                       : "Все задачи в выборке"}
                   </span>
                 </div>
@@ -461,7 +505,7 @@ function WidgetCard({
                             ? "Команда"
                             : "Исполнитель"}
                         </th>
-                        <th>AI-задачи</th>
+                        <th>{aiName}</th>
                         <th>Всего</th>
                         <th>Покрытие</th>
                       </tr>
@@ -487,11 +531,11 @@ function WidgetCard({
                           <td>
                             <button
                               className="number-link"
-                              aria-label={`${g.name}: ${g.ai} AI-задач`}
+                              aria-label={`${g.name}: ${g.ai} задач · ${aiName}`}
                               onClick={() =>
                                 onDrill(
                                   { group: g.name, aiOnly: true },
-                                  `${g.name} · AI PDLC`,
+                                  `${g.name} · ${aiName}`,
                                 )
                               }
                             >
@@ -513,7 +557,7 @@ function WidgetCard({
                               onClick={() =>
                                 onDrill(
                                   { group: g.name, aiOnly: true },
-                                  `${g.name} · AI PDLC`,
+                                  `${g.name} · ${aiName}`,
                                 )
                               }
                             >
@@ -610,20 +654,24 @@ function WidgetEditor({
             </select>
           </label>
         )}
-        {value.type === "flow" && (
-          <label className="field">
-            Выборка
-            <select
-              value={value.scope}
-              onChange={(e) =>
-                setValue({ ...value, scope: e.target.value as Widget["scope"] })
-              }
-            >
-              <option value="all">Все задачи</option>
-              <option value="ai">Только AI PDLC</option>
-            </select>
-          </label>
-        )}
+        <label className="field">
+          {value.type === "flow" ? "Выборка" : "Метод выполнения"}
+          <select
+            value={value.type === "flow" ? value.scope : value.aiKind}
+            onChange={(e) =>
+              setValue(
+                value.type === "flow"
+                  ? { ...value, scope: e.target.value as Widget["scope"] }
+                  : { ...value, aiKind: e.target.value as AiKind },
+              )
+            }
+          >
+            {value.type === "flow" && <option value="all">Все задачи</option>}
+            <option value="ai">Все AI — без повторного счёта</option>
+            <option value="sdd">SDD — вручную с AI</option>
+            <option value="hgsdlc">HGSDLC — автономный флоу</option>
+          </select>
+        </label>
         <div className="divider" />
         <h3>Дополнительные фильтры</h3>
         <p className="muted">
@@ -664,13 +712,13 @@ function IssueDrawer({
   selection,
   filters,
   zone,
-  label,
+  labels,
   onClose,
 }: {
   selection: { widget: Widget; drill: Partial<Drill>; title: string };
   filters: Filters;
   zone: string;
-  label: string;
+  labels: AiLabels;
   onClose: () => void;
 }) {
   const [result, setResult] = useState<{
@@ -775,9 +823,22 @@ function IssueDrawer({
                               {i.key}
                               <ArrowUpRight size={12} />
                             </a>
-                            {i.labels.includes(label) && (
-                              <span className="tag blue-tag">AI PDLC</span>
-                            )}
+                            {(["sdd", "hgsdlc"] as const)
+                              .filter((kind) => isAi(i, labels, kind))
+                              .map((kind) => (
+                                <span
+                                  key={kind}
+                                  className="tag blue-tag"
+                                  title={aiKindDescriptions[kind]}
+                                >
+                                  {aiKindNames[kind]}
+                                </span>
+                              ))}
+                            {isAi(i, labels) &&
+                              !isAi(i, labels, "sdd") &&
+                              !isAi(i, labels, "hgsdlc") && (
+                                <span className="tag blue-tag">AI PDLC</span>
+                              )}
                           </div>
                           <div className="issue-title">{i.summary}</div>
                           <span className="muted">
@@ -1367,7 +1428,10 @@ export default function App() {
                   <span className="status-separator">·</span>По закрытым задачам
                 </span>
                 <span className="label-caption">
-                  Метка <code>{status?.aiLabel ?? "ai-pdlc"}</code>
+                  Метки{" "}
+                  <code>
+                    {(status?.aiLabels ?? defaultAiLabels).ai.join(", ")}
+                  </code>
                 </span>
               </div>
               {edit && (
@@ -1425,6 +1489,7 @@ export default function App() {
                         setSelection({ widget: w, drill, title })
                       }
                       onScope={(scope) => updateWidget({ ...w, scope })}
+                      onKind={(aiKind) => updateWidget({ ...w, aiKind })}
                     />
                   ))}
                 </div>
@@ -1543,7 +1608,7 @@ export default function App() {
           selection={selection}
           filters={dashboard.filters}
           zone={status?.timezone ?? "Europe/Moscow"}
-          label={status?.aiLabel ?? "ai-pdlc"}
+          labels={status?.aiLabels ?? defaultAiLabels}
           onClose={closeSelection}
         />
       )}

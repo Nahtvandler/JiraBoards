@@ -11,6 +11,7 @@ import {
   YAxis,
 } from "recharts";
 import { ChevronDown } from "lucide-react";
+import { aiKindNames, widgetAiKind } from "../shared/ai.ts";
 import type { Bucket, Drill, Widget } from "../shared/model.ts";
 export const pct = (n: number | null) =>
   n === null
@@ -27,10 +28,11 @@ export function Charts({
 }) {
   const [dataOpen, setDataOpen] = useState(false);
   const coverage = widget.type === "coverage";
+  const aiName = aiKindNames[widgetAiKind(widget)];
   const open = (b: Bucket, kind: "created" | "closed", ai = false) =>
     onDrill(
       { bucket: b.key, kind, aiOnly: ai },
-      `${kind === "created" ? "Заведено" : "Закрыто"} · ${b.label}${ai ? " · AI PDLC" : ""}`,
+      `${kind === "created" ? "Заведено" : "Закрыто"} · ${b.label}${ai ? ` · ${aiName}` : ""}`,
     );
   const dot = (p: { cx?: number; cy?: number; payload?: Bucket }) => {
     if (!p.payload || p.payload.coverage === null) return <g />;
@@ -83,11 +85,11 @@ export function Charts({
           role="button"
           tabIndex={0}
           aria-label={`${b?.label}: ${kind === "created" ? "заведено" : "закрыто"} ${b?.[kind] ?? 0}`}
-          onClick={() => b && open(b, kind, widget.scope === "ai")}
+          onClick={() => b && open(b, kind, widget.scope !== "all")}
           onKeyDown={(e) => {
             if (b && (e.key === "Enter" || e.key === " ")) {
               e.preventDefault();
-              open(b, kind, widget.scope === "ai");
+              open(b, kind, widget.scope !== "all");
             }
           }}
         />
@@ -229,7 +231,7 @@ export function Charts({
             <thead>
               <tr>
                 <th>Период</th>
-                <th>{coverage ? "AI PDLC" : "Заведено"}</th>
+                <th>{coverage ? aiName : "Заведено"}</th>
                 <th>{coverage ? "Всего закрыто" : "Закрыто"}</th>
                 {coverage && <th>Доля</th>}
               </tr>
@@ -245,7 +247,7 @@ export function Charts({
                         open(
                           b,
                           coverage ? "closed" : "created",
-                          coverage || widget.scope === "ai",
+                          coverage || widget.scope !== "all",
                         )
                       }
                     >
@@ -256,7 +258,7 @@ export function Charts({
                     <button
                       className="number-link"
                       onClick={() =>
-                        open(b, "closed", !coverage && widget.scope === "ai")
+                        open(b, "closed", !coverage && widget.scope !== "all")
                       }
                     >
                       {coverage ? b.total : b.closed}

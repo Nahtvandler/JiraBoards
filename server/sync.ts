@@ -20,6 +20,7 @@ export class SyncService {
       intervalMinutes: this.config.SYNC_INTERVAL_MINUTES,
       timezone: this.config.REPORT_TIMEZONE,
       aiLabel: this.config.AI_LABEL,
+      aiLabels: this.config.aiLabels,
       jiraUrl: this.config.DATA_MODE === "jira" ? this.config.JIRA_URL : null,
     };
   }
@@ -31,7 +32,7 @@ export class SyncService {
           const issues = this.loader
             ? await this.loader()
             : this.config.DATA_MODE === "demo"
-              ? demoIssues(this.config.REPORT_TIMEZONE, this.config.AI_LABEL)
+              ? demoIssues(this.config.REPORT_TIMEZONE, this.config.aiLabels)
               : await fetchJira(this.config);
           this.store.success(this.config.source, issues);
         } catch (error) {

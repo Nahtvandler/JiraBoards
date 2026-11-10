@@ -80,7 +80,7 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
           filters,
           w,
           config.REPORT_TIMEZONE,
-          config.AI_LABEL,
+          config.aiLabels,
         ),
       ),
     });
@@ -100,7 +100,7 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
       widget,
       drill,
       config.REPORT_TIMEZONE,
-      config.AI_LABEL,
+      config.aiLabels,
     );
     const q = search.trim().toLocaleLowerCase("ru");
     const issues = q

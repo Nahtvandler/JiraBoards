@@ -1,5 +1,7 @@
 import { DateTime } from "luxon";
 import type {
+  AiKind,
+  AiLabels,
   Bucket,
   Counts,
   DimensionFilters,
@@ -9,6 +11,7 @@ import type {
   Widget,
   WidgetReport,
 } from "../shared/model.ts";
+import { isAi, widgetAiKind } from "../shared/ai.ts";
 
 export function range(
   filters: Filters,
@@ -59,9 +62,13 @@ export function inPeriod(
   const date = dateInZone(timestamp, zone);
   return date !== null && date >= from && date <= to;
 }
-export function count(issues: Issue[], label: string): Counts {
+export function count(
+  issues: Issue[],
+  labels: AiLabels | string,
+  kind: AiKind = "ai",
+): Counts {
   const total = issues.length,
-    ai = issues.filter((i) => i.labels.includes(label)).length;
+    ai = issues.filter((i) => isAi(i, labels, kind)).length;
   return { total, ai, coverage: total ? (ai / total) * 100 : null };
 }
 export function filtered(issues: Issue[], f: Filters, widget: Widget) {
@@ -83,11 +90,12 @@ export function reportWidget(
   filters: Filters,
   widget: Widget,
   zone: string,
-  label: string,
+  labels: AiLabels | string,
   now?: DateTime,
 ): WidgetReport {
   const { from, to } = range(filters, zone, now);
   const selected = filtered(issues, filters, widget);
+  const aiKind = widgetAiKind(widget);
   const closed = selected.filter((i) => inPeriod(i.resolved, from, to, zone));
   const created = selected.filter((i) => inPeriod(i.created, from, to, zone));
   const groups = [...new Set(closed.map((i) => i[widget.groupBy]))]
@@ -95,7 +103,8 @@ export function reportWidget(
       name,
       ...count(
         closed.filter((i) => i[widget.groupBy] === name),
-        label,
+        labels,
+        aiKind,
       ),
     }))
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, "ru"));
@@ -116,12 +125,12 @@ export function reportWidget(
       label: cursor
         .setLocale("ru")
         .toFormat(widget.interval === "week" ? "d MMM" : "LLL yy"),
-      ...count(bClosed, label),
+      ...count(bClosed, labels, aiKind),
       created: bCreated.filter(
-        (i) => widget.scope === "all" || i.labels.includes(label),
+        (i) => widget.scope === "all" || isAi(i, labels, aiKind),
       ).length,
       closed: bClosed.filter(
-        (i) => widget.scope === "all" || i.labels.includes(label),
+        (i) => widget.scope === "all" || isAi(i, labels, aiKind),
       ).length,
     });
     cursor = cursor.plus(
@@ -130,7 +139,12 @@ export function reportWidget(
   }
   return {
     id: widget.id,
-    counts: count(closed, label),
+    counts: count(closed, labels, aiKind),
+    breakdown: {
+      ai: count(closed, labels),
+      sdd: count(closed, labels, "sdd"),
+      hgsdlc: count(closed, labels, "hgsdlc"),
+    },
     buckets,
     groups,
     created: created.length,
@@ -142,7 +156,7 @@ export function drillIssues(
   widget: Widget,
   drill: Drill,
   zone: string,
-  label: string,
+  labels: AiLabels | string,
   now?: DateTime,
 ) {
   const { from, to } = range(filters, zone, now);
@@ -151,7 +165,8 @@ export function drillIssues(
       const timestamp = drill.kind === "created" ? i.created : i.resolved;
       return (
         inPeriod(timestamp, from, to, zone) &&
-        (!drill.aiOnly || i.labels.includes(label)) &&
+        (!drill.aiOnly ||
+          isAi(i, labels, drill.aiKind ?? widgetAiKind(widget))) &&
         (drill.group === undefined || i[widget.groupBy] === drill.group) &&
         (!drill.bucket ||
           (timestamp &&

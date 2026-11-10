@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   defaultDashboard,
+  dashboardInputSchema,
   type Dashboard,
   type DashboardInput,
   type Issue,
@@ -25,7 +26,7 @@ export class Store {
       .prepare("SELECT * FROM dashboards ORDER BY rowid")
       .all()
       .map((r) => ({
-        ...JSON.parse(r.payload as string),
+        ...dashboardInputSchema.parse(JSON.parse(r.payload as string)),
         id: r.id as string,
         updatedAt: r.updated_at as string,
       }));

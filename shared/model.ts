@@ -25,13 +25,17 @@ export const filtersSchema = dimensionFiltersSchema.extend({
   from: date.optional(),
   to: date.optional(),
 });
+export const aiKindSchema = z.enum(["ai", "sdd", "hgsdlc"]);
+export type AiKind = z.infer<typeof aiKindSchema>;
+export type AiLabels = Record<AiKind, string[]>;
 export const widgetSchema = z.object({
   id: z.string().min(1).max(100),
   type: z.enum(["kpi", "coverage", "table", "flow"]),
   title: z.string().trim().min(1).max(100),
   groupBy: z.enum(["team", "assignee"]).default("team"),
   interval: z.enum(["week", "month"]).default("week"),
-  scope: z.enum(["all", "ai"]).default("all"),
+  scope: z.enum(["all", "ai", "sdd", "hgsdlc"]).default("all"),
+  aiKind: aiKindSchema.default("ai"),
   filters: dimensionFiltersSchema.default({
     team: "",
     assignee: "",
@@ -70,6 +74,7 @@ export function newWidget(type: Widget["type"], id: string): Widget {
     groupBy: "team",
     interval: "week",
     scope: "all",
+    aiKind: "ai",
     filters: { ...emptyDimensions },
   };
 }
@@ -102,6 +107,7 @@ export type Group = Counts & { name: string };
 export type WidgetReport = {
   id: string;
   counts: Counts;
+  breakdown: Record<AiKind, Counts>;
   buckets: Bucket[];
   groups: Group[];
   created: number;
@@ -115,6 +121,7 @@ export type Report = {
 export const drillSchema = z.object({
   kind: z.enum(["closed", "created"]).default("closed"),
   aiOnly: z.boolean().default(false),
+  aiKind: aiKindSchema.optional(),
   bucket: date.optional(),
   group: z.string().max(300).optional(),
 });
@@ -128,6 +135,7 @@ export type SyncStatus = {
   intervalMinutes: number;
   timezone: string;
   aiLabel: string;
+  aiLabels: AiLabels;
   jiraUrl: string | null;
 };
 export type Options = {

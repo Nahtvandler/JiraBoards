@@ -2,13 +2,17 @@ import "dotenv/config";
 import { DateTime } from "luxon";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { AiLabels } from "../shared/model.ts";
 const schema = z.object({
   DATA_MODE: z.enum(["demo", "jira"]).default("demo"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   HOST: z.string().default("127.0.0.1"),
   DB_PATH: z.string().default("./data/dashboard.sqlite"),
   REPORT_TIMEZONE: z.string().default("Europe/Moscow"),
-  AI_LABEL: z.string().min(1).default("ai-pdlc"),
+  AI_LABEL: z.string().trim().min(1).default("ai-pdlc"),
+  AI_LABELS: z.string().default(""),
+  AI_SDD_LABELS: z.string().default("FD_SDD"),
+  AI_HGSDLC_LABELS: z.string().default("FD_HGSDLC"),
   SYNC_INTERVAL_MINUTES: z.coerce.number().min(0).max(10080).default(15),
   JIRA_TYPE: z.enum(["cloud", "datacenter"]).default("cloud"),
   JIRA_URL: z.string().default(""),
@@ -24,6 +28,24 @@ const schema = z.object({
 });
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const c = schema.parse(env);
+  const splitLabels = (value: string) => [
+    ...new Set(
+      value
+        .split(",")
+        .map((v) => v.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const baseLabels = splitLabels(c.AI_LABELS.trim() ? c.AI_LABELS : c.AI_LABEL);
+  if (!baseLabels.length)
+    throw new Error("AI_LABELS должен содержать хотя бы одну метку.");
+  const sdd = splitLabels(c.AI_SDD_LABELS),
+    hgsdlc = splitLabels(c.AI_HGSDLC_LABELS);
+  const aiLabels: AiLabels = {
+    ai: [...new Set([...baseLabels, ...sdd, ...hgsdlc])],
+    sdd,
+    hgsdlc,
+  };
   if (!DateTime.now().setZone(c.REPORT_TIMEZONE).isValid)
     throw new Error("Некорректный REPORT_TIMEZONE");
   let projectTeams: Record<string, string>;
@@ -62,9 +84,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
         c.JIRA_JQL,
         c.JIRA_TEAM_FIELD,
         projectTeams,
+        ...(c.DATA_MODE === "demo" ? [aiLabels] : []),
       ]),
     )
     .digest("hex");
-  return { ...c, projectTeams, source };
+  return { ...c, aiLabels, projectTeams, source };
 }
 export type Config = ReturnType<typeof loadConfig>;
