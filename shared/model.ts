@@ -159,6 +159,7 @@ export const drillSchema = z.object({
 });
 export type Drill = z.infer<typeof drillSchema>;
 export type SyncStatus = {
+  dataVersion: string;
   dashboardId: string;
   stale: boolean;
   running: boolean;

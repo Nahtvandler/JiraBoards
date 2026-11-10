@@ -194,3 +194,24 @@ export function connectionFailure(error: unknown): string {
       "Jira недоступна. Подробная причина записана в серверной консоли; проверьте сеть, прокси и TLS.";
   return `${reason}${codes.length ? ` [${codes.join(", ")}]` : ""}`;
 }
+
+export function retryableConnectionError(error: unknown): boolean {
+  const details = errorDetails(error);
+  const permanent = new Set([
+    "ENOTFOUND",
+    "ERR_INVALID_URL",
+    "ERR_TLS_CERT_ALTNAME_INVALID",
+    "CERT_HAS_EXPIRED",
+    "CERT_NOT_YET_VALID",
+    "DEPTH_ZERO_SELF_SIGNED_CERT",
+    "SELF_SIGNED_CERT_IN_CHAIN",
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "UNABLE_TO_GET_ISSUER_CERT",
+    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  ]);
+  return !details.some(
+    (d) =>
+      (typeof d.code === "string" && permanent.has(d.code)) ||
+      (typeof d.message === "string" && /unexpected redirect/i.test(d.message)),
+  );
+}

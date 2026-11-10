@@ -128,7 +128,7 @@ test("Jira connection retries log each attempt with cause and expose actionable 
     calls++;
     throw new TypeError("fetch failed", {
       cause: Object.assign(
-        coded("ENOTFOUND", `lookup failed ${config.JIRA_TOKEN}`),
+        coded("EAI_AGAIN", `lookup failed ${config.JIRA_TOKEN}`),
         { hostname: "jira.example.com", syscall: "getaddrinfo" },
       ),
     });
@@ -140,7 +140,7 @@ test("Jira connection retries log each attempt with cause and expose actionable 
         waits.push(ms);
       },
     }),
-    /DNS.*ENOTFOUND/,
+    /DNS.*EAI_AGAIN/,
   );
   assert.equal(calls, 3);
   assert.deepEqual(waits, [500, 1000]);
@@ -238,5 +238,41 @@ test("sync logs start/failure with a shared sync ID and stores the detailed safe
     assert.ok(!lines.join("\n").includes(config.JIRA_TOKEN));
   } finally {
     store.close();
+  }
+});
+
+test("certificate, permanent DNS and redirect errors fail once without rapid retries", async () => {
+  for (const error of [
+    coded("SELF_SIGNED_CERT_IN_CHAIN"),
+    coded("CERT_HAS_EXPIRED"),
+    coded("ERR_TLS_CERT_ALTNAME_INVALID"),
+    coded("ENOTFOUND"),
+    new Error("unexpected redirect"),
+  ]) {
+    let calls = 0;
+    const delays: number[] = [];
+    const { logger, records } = capture();
+    await assert.rejects(
+      fetchJira(
+        config,
+        (async () => {
+          calls++;
+          throw new TypeError("fetch failed", { cause: error });
+        }) as typeof fetch,
+        {
+          logger,
+          wait: async (ms) => {
+            delays.push(ms);
+          },
+        },
+      ),
+    );
+    assert.equal(calls, 1);
+    assert.deepEqual(delays, []);
+    assert.equal(
+      records.find((r) => r.event === "jira.connection_failed")!.fields
+        .retrying,
+      false,
+    );
   }
 });

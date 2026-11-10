@@ -59,6 +59,7 @@ import {
   widgetAiKind,
   labelsFromSource,
 } from "../shared/ai.ts";
+import { createMetadataLoader, metadataPollDelay } from "./metadata.ts";
 import { api } from "./api.ts";
 import { Charts, pct } from "./Charts.tsx";
 
@@ -1105,18 +1106,16 @@ export default function App() {
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
   const version = useRef(0);
   const metaRequest = useRef(0);
+  const metadata = useRef<ReturnType<typeof createMetadataLoader> | null>(null);
+  if (!metadata.current) metadata.current = createMetadataLoader();
   const loadMeta = useCallback(async (id: string) => {
     const request = ++metaRequest.current;
-    const query = `?dashboardId=${encodeURIComponent(id)}`;
-    const [s, o] = await Promise.all([
-      api<SyncStatus>(`/status${query}`),
-      api<Options>(`/options${query}`),
-    ]);
+    const { status: s, options: o } = await metadata.current!.load(id);
     if (activeDashboardId.current !== id || request !== metaRequest.current)
       return s;
     setStatus(s);
     setOptions(o);
-    const syncVersion = JSON.stringify([id, s.lastSuccess, s.stale]);
+    const syncVersion = JSON.stringify([id, s.dataVersion, s.stale]);
     if (syncVersion !== lastSync.current) {
       lastSync.current = syncVersion;
       setRevision((r) => r + 1);
@@ -1132,29 +1131,56 @@ export default function App() {
     setReport(undefined);
   };
   useEffect(() => {
-    api<Dashboard[]>("/dashboards")
+    const controller = new AbortController();
+    api<Dashboard[]>("/dashboards", undefined, "GET", controller.signal)
       .then((ds) => {
+        if (controller.signal.aborted) return;
         setDashboards(ds);
         const id = localStorage.getItem("ai-pdlc-dashboard");
         const selected = ds.find((d) => d.id === id) ?? ds[0];
         if (selected) activate(selected);
       })
-      .catch((e) => setError(e.message))
-      .finally(() => setInitialLoading(false));
+      .catch((error) => {
+        if (!controller.signal.aborted) setError(error.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setInitialLoading(false);
+      });
+    return () => controller.abort();
   }, []);
   useEffect(() => {
     const id = dashboard?.id;
     if (!id) return;
-    let cancelled = false;
-    void loadMeta(id).catch((e) => {
-      if (!cancelled) setError(e.message);
-    });
-    const timer = setInterval(() => {
-      void loadMeta(id).catch(() => {});
-    }, 3000);
+    let cancelled = false,
+      polling = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      if (cancelled || polling || document.hidden) return;
+      polling = true;
+      let delay = metadataPollDelay(false);
+      try {
+        const result = await loadMeta(id);
+        delay = metadataPollDelay(result.running);
+      } catch (error) {
+        if (!cancelled && (error as Error).name !== "AbortError")
+          setError((error as Error).message);
+      } finally {
+        polling = false;
+        if (!cancelled && !document.hidden)
+          timer = setTimeout(() => void poll(), delay);
+      }
+    };
+    const visibility = () => {
+      clearTimeout(timer);
+      if (!document.hidden) void poll();
+    };
+    void poll();
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      clearTimeout(timer);
+      metadata.current!.abort(id);
+      document.removeEventListener("visibilitychange", visibility);
     };
   }, [dashboard?.id, sourceFingerprint, loadMeta]);
   useEffect(() => {
@@ -1250,10 +1276,15 @@ export default function App() {
     setError("");
     try {
       await api<SyncStatus>("/sync", { dashboardId: id });
+      metadata.current!.abort(id);
       await loadMeta(id);
       setRevision((r) => r + 1);
     } catch (e) {
-      setError((e as Error).message);
+      if (
+        activeDashboardId.current === id &&
+        (e as Error).name !== "AbortError"
+      )
+        setError((e as Error).message);
     } finally {
       setRefreshing(false);
     }
@@ -1311,6 +1342,8 @@ export default function App() {
       "PUT",
     );
     ++version.current;
+    ++metaRequest.current;
+    metadata.current!.abort(saved.id);
     setDashboard(saved);
     setDashboards((ds) => ds.map((d) => (d.id === saved.id ? saved : d)));
     setDirty(false);
@@ -1319,7 +1352,6 @@ export default function App() {
     setSettingsOpen(false);
     setReport(undefined);
     lastSync.current = null;
-    await loadMeta(saved.id).catch((e) => setError(e.message));
     setRevision((r) => r + 1);
   };
   const closeSettings = useCallback(() => setSettingsOpen(false), []);

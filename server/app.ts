@@ -60,7 +60,8 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     range(input.filters, config.REPORT_TIMEZONE);
     const dashboard = store.saveDashboard(input);
     res.status(201).json(dashboard);
-    if (!sync.status(dashboard.id).lastSuccess) void sync.run(dashboard.id);
+    if (!sync.status(dashboard.id).lastSuccess)
+      void sync.run(dashboard.id, "new-dashboard");
   });
   app.put("/api/dashboards/:id", (req, res) => {
     const previous = store.dashboard(req.params.id);
@@ -70,11 +71,14 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     }
     const input = dashboardInputSchema.parse(req.body);
     range(input.filters, config.REPORT_TIMEZONE);
+    const previousQuery = sync.configuration(previous.id).source;
     sync.remember(previous.id);
     const dashboard = store.saveDashboard(input, req.params.id);
     res.json(dashboard);
-    if (JSON.stringify(previous.source) !== JSON.stringify(dashboard.source))
-      void sync.run(dashboard.id);
+    // Jira labels are evaluated against cached issues. Only a changed query
+    // (or a demo dataset definition) needs another source download.
+    if (previousQuery !== sync.configuration(dashboard.id).source)
+      void sync.run(dashboard.id, "settings");
   });
   const reportInput = z.object({
     dashboardId: z.string().min(1).max(100).optional(),

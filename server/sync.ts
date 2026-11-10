@@ -6,12 +6,16 @@ import { demoIssues } from "./demo.ts";
 import { fetchJira } from "./jira.ts";
 import type { Store } from "./store.ts";
 
+type SyncTrigger =
+  "manual" | "startup" | "interval" | "settings" | "new-dashboard";
+
 export class DashboardNotFound extends Error {}
 
 export class SyncService {
   private pending = new Map<string, Promise<void>>();
   private timer?: ReturnType<typeof setInterval>;
   private stopped = false;
+  private started = false;
   private scheduled: Promise<void> | null = null;
   constructor(
     private store: Store,
@@ -49,6 +53,7 @@ export class SyncService {
       config = this.configuration(dashboard.id);
     const active = this.activeSource(dashboard.id, config);
     return {
+      dataVersion: `${active}:${this.store.state(active).lastSuccess ?? "empty"}`,
       dashboardId: dashboard.id,
       stale: active !== config.source,
       lastSuccess: this.store.state(active).lastSuccess,
@@ -63,7 +68,7 @@ export class SyncService {
       jiraUrl: config.DATA_MODE === "jira" ? config.JIRA_URL : null,
     };
   }
-  async run(id?: string): Promise<SyncStatus> {
+  async run(id?: string, trigger: SyncTrigger = "manual"): Promise<SyncStatus> {
     const dashboard = this.dashboard(id),
       config = this.configuration(dashboard.id);
     if (this.stopped) return this.status(dashboard.id);
@@ -79,6 +84,7 @@ export class SyncService {
             source: config.source.slice(0, 12),
           });
           log.info("sync.started", {
+            trigger,
             mode: config.DATA_MODE,
             jiraType: config.JIRA_TYPE,
             ...(config.DATA_MODE === "jira" ? { url: config.JIRA_URL } : {}),
@@ -121,18 +127,30 @@ export class SyncService {
     }
     return this.status(dashboard.id);
   }
-  private runAll(): Promise<void> {
+  private runAll(trigger: "startup" | "interval"): Promise<void> {
     if (this.scheduled) return this.scheduled;
     this.scheduled = Promise.resolve()
       .then(async () => {
-        const ids = this.store.dashboards().map((d) => d.id);
+        const grouped = new Map<string, string[]>();
+        for (const dashboard of this.store.dashboards()) {
+          const key = this.configuration(dashboard.id).source;
+          const ids = grouped.get(key) ?? [];
+          ids.push(dashboard.id);
+          grouped.set(key, ids);
+        }
+        const groups = [...grouped.values()];
         let cursor = 0;
         const worker = async () => {
-          while (cursor < ids.length && !this.stopped)
-            await this.run(ids[cursor++]);
+          while (cursor < groups.length && !this.stopped) {
+            // Start all dashboards for this query together: run() coalesces
+            // their download and independently updates each cache pointer.
+            await Promise.all(
+              groups[cursor++].map((id) => this.run(id, trigger)),
+            );
+          }
         };
         await Promise.all(
-          Array.from({ length: Math.min(2, ids.length) }, worker),
+          Array.from({ length: Math.min(2, groups.length) }, worker),
         );
       })
       .finally(() => {
@@ -141,15 +159,22 @@ export class SyncService {
     return this.scheduled;
   }
   start() {
+    if (this.started) return;
+    this.started = true;
     this.stopped = false;
-    void this.runAll();
+    jiraLogger(this.config).info("sync.scheduler_started", {
+      intervalMinutes: this.config.SYNC_INTERVAL_MINUTES,
+      dashboards: this.store.dashboards().length,
+    });
+    void this.runAll("startup");
     if (this.config.SYNC_INTERVAL_MINUTES > 0)
       this.timer = setInterval(
-        () => void this.runAll(),
+        () => void this.runAll("interval"),
         this.config.SYNC_INTERVAL_MINUTES * 60000,
       );
   }
   async stop() {
+    this.started = false;
     this.stopped = true;
     clearInterval(this.timer);
     if (this.scheduled) await this.scheduled;

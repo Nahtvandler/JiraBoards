@@ -4,6 +4,7 @@ import type { Issue } from "../shared/model.ts";
 import {
   jiraLogger,
   connectionFailure,
+  retryableConnectionError,
   errorDetails,
   type DiagnosticLogger,
 } from "./diagnostics.ts";
@@ -134,13 +135,14 @@ export async function fetchJira(
           signal: AbortSignal.timeout(30000),
         });
       } catch (error) {
+        const retrying = attempt < 2 && retryableConnectionError(error);
         const delayMs = 500 * 2 ** attempt;
         log.warn("jira.connection_failed", {
           ...request,
           attempt: attempt + 1,
           elapsedMs: Date.now() - started,
-          retrying: attempt < 2,
-          ...(attempt < 2 ? { retryInMs: delayMs } : {}),
+          retrying,
+          ...(retrying ? { retryInMs: delayMs } : {}),
           causes: errorDetails(error),
           proxyConfigured: Boolean(
             process.env.HTTPS_PROXY ||
@@ -150,7 +152,7 @@ export async function fetchJira(
           ),
           extraCaConfigured: Boolean(process.env.NODE_EXTRA_CA_CERTS),
         });
-        if (attempt < 2) {
+        if (retrying) {
           await wait(delayMs);
           continue;
         }

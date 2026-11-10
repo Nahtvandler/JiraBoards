@@ -75,6 +75,16 @@ async function stop(code) {
 process.on("SIGINT", () => void stop(0));
 process.on("SIGTERM", () => void stop(0));
 
+let webReady, webFailed, apiReady, apiFailed;
+const firstWebBuild = new Promise((resolve, reject) => {
+  webReady = resolve;
+  webFailed = reject;
+});
+const firstApiBuild = new Promise((resolve, reject) => {
+  apiReady = resolve;
+  apiFailed = reject;
+});
+
 try {
   await cleanOutputs();
   const web = await context({
@@ -84,7 +94,17 @@ try {
         name: "browser-reload",
         setup(build) {
           build.onEnd(async (result) => {
-            if (!result.errors.length) await writeHtml(true);
+            if (result.errors.length) {
+              webFailed(new Error("Initial frontend build failed"));
+              return;
+            }
+            try {
+              await writeHtml(true);
+              webReady();
+            } catch (error) {
+              webFailed(error);
+              throw error;
+            }
           });
         },
       },
@@ -98,7 +118,13 @@ try {
         name: "server-restart",
         setup(build) {
           build.onEnd(async (result) => {
-            if (!serving || stopping || result.errors.length) return;
+            if (!serving) {
+              if (result.errors.length)
+                apiFailed(new Error("Initial server build failed"));
+              else apiReady();
+              return;
+            }
+            if (stopping || result.errors.length) return;
             restartQueue = restartQueue.then(async () => {
               await stopServer();
               startServer();
@@ -110,8 +136,13 @@ try {
     ],
   });
   contexts.push(api);
-  await Promise.all(contexts.map((ctx) => ctx.rebuild()));
-  await Promise.all(contexts.map((ctx) => ctx.watch()));
+  // watch() performs its own initial build. Wait for those builds instead of
+  // rebuild()+watch(), which could restart the API and re-sync Jira on launch.
+  await Promise.all([
+    ...contexts.map((ctx) => ctx.watch()),
+    firstWebBuild,
+    firstApiBuild,
+  ]);
   watchFile(htmlTemplate, { interval: 500 }, () => {
     void writeHtml(true).catch((error) =>
       console.error("HTML rebuild failed:", error.message),
