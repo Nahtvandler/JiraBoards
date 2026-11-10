@@ -11,7 +11,8 @@
     "build": "tsc --noEmit && node scripts/build.mjs",
     "start": "node --use-env-proxy --env-file-if-exists=.env dist-server/index.js",
     "test": "node scripts/test.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:registry": "node scripts/check-registry.mjs"
   },
   "dependencies": {
     "dotenv": "^17.2.3",
