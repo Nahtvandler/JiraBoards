@@ -11,7 +11,7 @@ import {
   YAxis,
 } from "recharts";
 import { ChevronDown } from "lucide-react";
-import { aiKindNames, widgetAiKind } from "../shared/ai.ts";
+
 import type { Bucket, Drill, Widget } from "../shared/model.ts";
 export const pct = (n: number | null) =>
   n === null
@@ -20,19 +20,21 @@ export const pct = (n: number | null) =>
 export function Charts({
   widget,
   buckets,
+  categoryName,
   onDrill,
 }: {
   widget: Widget;
   buckets: Bucket[];
+  categoryName: string;
   onDrill: (d: Partial<Drill>, title: string) => void;
 }) {
   const [dataOpen, setDataOpen] = useState(false);
   const coverage = widget.type === "coverage";
-  const aiName = aiKindNames[widgetAiKind(widget)];
-  const open = (b: Bucket, kind: "created" | "closed", ai = false) =>
+
+  const open = (b: Bucket, kind: "created" | "closed", matchedOnly = false) =>
     onDrill(
-      { bucket: b.key, kind, aiOnly: ai },
-      `${kind === "created" ? "Заведено" : "Закрыто"} · ${b.label}${ai ? ` · ${aiName}` : ""}`,
+      { bucket: b.key, kind, matchedOnly },
+      `${kind === "created" ? "Заведено" : "Закрыто"} · ${b.label}${matchedOnly ? ` · ${categoryName}` : ""}`,
     );
   const dot = (p: { cx?: number; cy?: number; payload?: Bucket }) => {
     if (!p.payload || p.payload.coverage === null) return <g />;
@@ -48,7 +50,7 @@ export function Charts({
         className="chart-point"
         role="button"
         tabIndex={0}
-        aria-label={`${b.label}: ${pct(b.coverage)}, ${b.ai} из ${b.total}. Показать закрытые задачи`}
+        aria-label={`${b.label}: ${pct(b.coverage)}, ${b.matched} из ${b.total}. Показать закрытые задачи`}
         onClick={() => open(b, "closed")}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
@@ -231,7 +233,7 @@ export function Charts({
             <thead>
               <tr>
                 <th>Период</th>
-                <th>{coverage ? aiName : "Заведено"}</th>
+                <th>{coverage ? categoryName : "Заведено"}</th>
                 <th>{coverage ? "Всего закрыто" : "Закрыто"}</th>
                 {coverage && <th>Доля</th>}
               </tr>
@@ -251,7 +253,7 @@ export function Charts({
                         )
                       }
                     >
-                      {coverage ? b.ai : b.created}
+                      {coverage ? b.matched : b.created}
                     </button>
                   </td>
                   <td>

@@ -6,7 +6,7 @@ const names = new Intl.Collator("ru", { numeric: true });
 export function tableGroups(groups: Group[], widget: Widget): Group[] {
   const direction = widget.sortDirection === "asc" ? 1 : -1;
   return groups
-    .filter((group) => !widget.hideZeroRows || group.ai > 0)
+    .filter((group) => !widget.hideZeroRows || group.matched > 0)
     .sort((a, b) => {
       const left = a[widget.sortBy],
         right = b[widget.sortBy];
@@ -27,11 +27,11 @@ export function tableGroups(groups: Group[], widget: Widget): Group[] {
 export function tableColumnName(
   widget: Widget,
   column: Widget["sortBy"],
-  aiName: string,
+  categoryName: string,
 ): string {
   return {
     name: widget.groupBy === "team" ? "Команда" : "Исполнитель",
-    ai: aiName,
+    matched: categoryName,
     total: "Всего",
     coverage: "Покрытие",
   }[column];

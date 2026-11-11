@@ -14,7 +14,8 @@ import {
   type Issue,
   type Widget,
 } from "../shared/model.ts";
-import { defaultAiLabels } from "../shared/ai.ts";
+import { defaultSourceSettings } from "../shared/model.ts";
+const defaultCategories = defaultSourceSettings.categories;
 import { renderPdfReport } from "../src/pdf-report.tsx";
 
 const filters = {
@@ -47,7 +48,7 @@ const issues: Issue[] = definitions.flatMap(([name, labels]) =>
   })),
 );
 const report = (widget: Widget) =>
-  reportWidget(issues, filters, widget, zone, defaultAiLabels);
+  reportWidget(issues, filters, widget, zone, defaultCategories);
 
 test("team and person tables sort all four columns in both directions with stable name ties", () => {
   const expected: Record<Widget["sortBy"], [string[], string[]]> = {
@@ -55,7 +56,7 @@ test("team and person tables sort all four columns in both directions with stabl
       ["Альфа", "Бета", "Гамма", "Дельта"],
       ["Дельта", "Гамма", "Бета", "Альфа"],
     ],
-    ai: [
+    matched: [
       ["Бета", "Дельта", "Альфа", "Гамма"],
       ["Гамма", "Альфа", "Бета", "Дельта"],
     ],
@@ -69,13 +70,13 @@ test("team and person tables sort all four columns in both directions with stabl
     ],
   };
   for (const groupBy of ["team", "assignee"] as const) {
-    for (const sortBy of ["name", "ai", "total", "coverage"] as const) {
+    for (const sortBy of ["name", "matched", "total", "coverage"] as const) {
       for (const [index, sortDirection] of (
         ["asc", "desc"] as const
       ).entries()) {
         const widget = {
           ...newWidget("table", "table"),
-          aiKind: "sdd" as const,
+          categoryIds: ["sdd"],
           groupBy,
           sortBy,
           sortDirection,
@@ -101,7 +102,7 @@ test("zero hiding follows the selected method without changing denominators, cov
       const visible = {
         ...newWidget("table", "table"),
         groupBy,
-        aiKind,
+        categoryIds: aiKind === "ai" ? null : [aiKind],
         sortBy: "name" as const,
         sortDirection: "asc" as const,
       };
@@ -124,9 +125,9 @@ test("zero hiding follows the selected method without changing denominators, cov
           issues,
           filters,
           hidden,
-          { kind: "closed", group: group.name, aiOnly: false },
+          { kind: "closed", group: group.name, matchedOnly: false },
           zone,
-          defaultAiLabels,
+          defaultCategories,
         );
         assert.equal(tasks.length, group.total);
       }
@@ -141,12 +142,12 @@ test("all-zero and empty selections return no visible table rows without invalid
     filters,
     widget,
     zone,
-    defaultAiLabels,
+    defaultCategories,
   );
   assert.deepEqual(noAi.groups, []);
   assert.equal(noAi.counts.total, 10);
   assert.equal(noAi.counts.coverage, 0);
-  const empty = reportWidget([], filters, widget, zone, defaultAiLabels);
+  const empty = reportWidget([], filters, widget, zone, defaultCategories);
   assert.deepEqual(empty.groups, []);
   assert.equal(empty.counts.coverage, null);
 });
@@ -203,7 +204,7 @@ test("PDF table preserves the hidden-zero selection and saved sort order", () =>
     const widget = {
       ...newWidget("table", "pdf-table"),
       groupBy: "assignee" as const,
-      aiKind: "sdd" as const,
+      categoryIds: ["sdd"],
       hideZeroRows: true,
       sortBy: "coverage" as const,
       sortDirection: "desc" as const,

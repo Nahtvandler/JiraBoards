@@ -6,6 +6,8 @@ import {
   defaultDashboard,
   defaultSourceSettings,
   sourceSettingsSchema,
+  widgetSchema,
+  legacyCategories,
   type SourceSettings,
   dashboardInputSchema,
   type Dashboard,
@@ -39,12 +41,40 @@ export class Store {
         .prepare("SELECT id,payload FROM dashboards")
         .all()) {
         const payload = JSON.parse(row.payload as string);
-        if (!payload.source) {
-          payload.source = this.sourceDefaults;
+        const migrationDefaults =
+          !payload.source &&
+          JSON.stringify(this.sourceDefaults.categories) ===
+            JSON.stringify(defaultSourceSettings.categories)
+            ? {
+                ...this.sourceDefaults,
+                categories: [
+                  ...this.sourceDefaults.categories,
+                  ...legacyCategories(["ai-pdlc"], [], []),
+                ],
+              }
+            : this.sourceDefaults;
+        const source = sourceSettingsSchema.parse(
+          payload.source ?? migrationDefaults,
+        );
+        const widgets = (payload.widgets ?? []).map(
+          (raw: Record<string, unknown>) => {
+            const widget = widgetSchema.parse(raw);
+            if (!("categoryIds" in raw) && widget.categoryIds)
+              widget.categoryIds = widget.categoryIds.filter((id) =>
+                source.categories.some((c) => c.id === id),
+              );
+            return widget;
+          },
+        );
+        const canonical = dashboardInputSchema.parse({
+          ...payload,
+          source,
+          widgets,
+        });
+        if (JSON.stringify(payload) !== JSON.stringify(canonical))
           this.db
             .prepare("UPDATE dashboards SET payload=? WHERE id=?")
-            .run(JSON.stringify(payload), row.id);
-        }
+            .run(JSON.stringify(canonical), row.id);
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -102,13 +132,13 @@ export class Store {
     const updatedAt = new Date().toISOString();
     const source =
       input.source ?? this.dashboard(id)?.source ?? this.sourceDefaults;
-    const payload = { ...input, source };
+    const payload = dashboardInputSchema.parse({ ...input, source });
     this.db
       .prepare(
         "INSERT INTO dashboards(id,payload,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at",
       )
       .run(id, JSON.stringify(payload), updatedAt);
-    return { ...payload, id, updatedAt };
+    return { ...payload, source: payload.source!, id, updatedAt };
   }
   cachedSource(id: string, connectionKey: string): string | undefined {
     return this.db

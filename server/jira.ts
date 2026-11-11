@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { jqlFingerprint } from "./config.ts";
 import { DateTime } from "luxon";
 import type { Config } from "./config.ts";
-import type { Issue, SyncProgress } from "../shared/model.ts";
+import type { Issue, SyncProgress, Component } from "../shared/model.ts";
 import {
   jiraLogger,
   connectionFailure,
@@ -29,6 +29,24 @@ const timestamp = (value: unknown): string | null =>
   typeof value === "string" && DateTime.fromISO(value).isValid
     ? DateTime.fromISO(value).toUTC().toISO()
     : null;
+function normalizeComponents(value: unknown): Component[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  const invalid = () =>
+    new Error(
+      "Jira вернула некорректное поле components. Выгрузка не сохранена.",
+    );
+  if (!Array.isArray(value)) throw invalid();
+  return value.map((item) => {
+    if (!item || typeof item !== "object") throw invalid();
+    const component = item as Record<string, unknown>;
+    if (
+      !/^[0-9]+$/.test(String(component.id ?? "")) ||
+      typeof component.name !== "string"
+    )
+      throw invalid();
+    return { id: String(component.id), name: component.name };
+  });
+}
 export function normalizeIssue(raw: JiraIssue, config: Config): Issue {
   const f = raw.fields;
   const project = f.project as { key?: string } | undefined;
@@ -61,6 +79,7 @@ export function normalizeIssue(raw: JiraIssue, config: Config): Issue {
     labels: Array.isArray(f.labels)
       ? f.labels.filter((x): x is string => typeof x === "string")
       : [],
+    components: normalizeComponents(f.components),
     created,
     resolved: timestamp(f.resolutiondate),
     status: textValue(f.status) ?? "Без статуса",
@@ -95,6 +114,7 @@ export async function fetchJira(
     "issuetype",
     "assignee",
     "labels",
+    "components",
     "created",
     "resolutiondate",
     "status",

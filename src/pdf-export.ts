@@ -11,7 +11,7 @@ export async function printPdfReport(snapshot: PdfSnapshot): Promise<void> {
   const html = renderPdfReport(snapshot);
   disposePrevious?.();
   const frame = document.createElement("iframe");
-  frame.title = "Отчёт AI PDLC для сохранения в PDF";
+  frame.title = "Отчёт Jira Boards для сохранения в PDF";
   frame.setAttribute("aria-hidden", "true");
   frame.style.cssText =
     "position:fixed;left:-10000px;top:0;width:794px;height:1123px;border:0;pointer-events:none";

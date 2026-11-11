@@ -18,7 +18,7 @@ test("HTTP API: reports, drill-down, filters, dashboard CRUD and validation", as
     type: "Задача",
     team: i < 20 ? "Платформа" : "Продукт",
     assignee: "Анна",
-    labels: i < 14 ? ["ai-pdlc"] : [],
+    labels: i < 14 ? ["FD_SDD"] : [],
     created: "2025-01-01T12:00:00Z",
     resolved: "2026-04-15T12:00:00Z",
     status: "Закрыто",
@@ -56,14 +56,14 @@ test("HTTP API: reports, drill-down, filters, dashboard CRUD and validation", as
     const report = await request("/report", input);
     assert.equal(report.status, 200);
     assert.equal(report.data.widgets[0].counts.coverage, 35);
-    for (const [aiOnly, total] of [
+    for (const [matchedOnly, total] of [
       [true, 14],
       [false, 40],
     ] as const) {
       const drill = await request("/issues", {
         filters: input.filters,
         widget: input.widgets[0],
-        drill: { aiOnly },
+        drill: { matchedOnly },
       });
       assert.equal(drill.data.total, total);
       assert.equal(drill.data.selectionTotal, total);
@@ -79,7 +79,7 @@ test("HTTP API: reports, drill-down, filters, dashboard CRUD and validation", as
       filters: { ...input.filters, team: "Продукт" },
     });
     assert.equal(narrowed.data.widgets[0].counts.total, 20);
-    assert.equal(narrowed.data.widgets[0].counts.ai, 0);
+    assert.equal(narrowed.data.widgets[0].counts.matched, 0);
     const secondPage = await request("/issues", {
       filters: input.filters,
       widget: input.widgets[0],

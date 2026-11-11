@@ -1,7 +1,6 @@
 import { DateTime } from "luxon";
 import type {
-  AiKind,
-  AiLabels,
+  Category,
   Bucket,
   Counts,
   DimensionFilters,
@@ -11,7 +10,13 @@ import type {
   Widget,
   WidgetReport,
 } from "../shared/model.ts";
-import { isAi, widgetAiKind } from "../shared/ai.ts";
+import {
+  selectedCategories,
+  createCategoryMatcher,
+  missingComponentData,
+  componentDataMessage,
+  CategorySelectionError,
+} from "../shared/categories.ts";
 import { tableGroups } from "../shared/table.ts";
 
 export function range(
@@ -63,14 +68,23 @@ export function inPeriod(
   const date = dateInZone(timestamp, zone);
   return date !== null && date >= from && date <= to;
 }
-export function count(
+function countsMatching(
   issues: Issue[],
-  labels: AiLabels | string,
-  kind: AiKind = "ai",
+  matches: (issue: Issue) => boolean,
 ): Counts {
   const total = issues.length,
-    ai = issues.filter((i) => isAi(i, labels, kind)).length;
-  return { total, ai, coverage: total ? (ai / total) * 100 : null };
+    matched = issues.filter(matches).length;
+  return { total, matched, coverage: total ? (matched / total) * 100 : null };
+}
+export function count(
+  issues: Issue[],
+  categories: Category[],
+  categoryIds: string[] | null = null,
+): Counts {
+  return countsMatching(
+    issues,
+    createCategoryMatcher(selectedCategories(categories, categoryIds)),
+  );
 }
 export function filtered(issues: Issue[], f: Filters, widget: Widget) {
   // Separate predicates deliberately intersect, rather than replace, global filters.
@@ -91,22 +105,39 @@ export function reportWidget(
   filters: Filters,
   widget: Widget,
   zone: string,
-  labels: AiLabels | string,
+  categories: Category[],
   now?: DateTime,
 ): WidgetReport {
   const { from, to } = range(filters, zone, now);
   const selected = filtered(issues, filters, widget);
-  const aiKind = widgetAiKind(widget);
+  const rules = selectedCategories(categories, widget.categoryIds);
+  const matchesRule = createCategoryMatcher(rules);
+  const wholeSourceFlow = widget.type === "flow" && widget.scope === "all";
+  const countSelection = (items: Issue[]) =>
+    countsMatching(items, wholeSourceFlow ? () => true : matchesRule);
   const closed = selected.filter((i) => inPeriod(i.resolved, from, to, zone));
   const created = selected.filter((i) => inPeriod(i.created, from, to, zone));
+  const needsCategoryData = !wholeSourceFlow;
+  if (
+    needsCategoryData &&
+    missingComponentData(
+      widget.type === "flow" ? [...closed, ...created] : closed,
+      rules,
+    )
+  )
+    return {
+      id: widget.id,
+      counts: { matched: 0, total: closed.length, coverage: null },
+      breakdown: {},
+      buckets: [],
+      groups: [],
+      created: created.length,
+      unavailableReason: componentDataMessage,
+    };
   const groups = [...new Set(closed.map((i) => i[widget.groupBy]))].map(
     (name) => ({
       name,
-      ...count(
-        closed.filter((i) => i[widget.groupBy] === name),
-        labels,
-        aiKind,
-      ),
+      ...countSelection(closed.filter((i) => i[widget.groupBy] === name)),
     }),
   );
   const buckets: Bucket[] = [];
@@ -126,13 +157,11 @@ export function reportWidget(
       label: cursor
         .setLocale("ru")
         .toFormat(widget.interval === "week" ? "d MMM" : "LLL yy"),
-      ...count(bClosed, labels, aiKind),
-      created: bCreated.filter(
-        (i) => widget.scope === "all" || isAi(i, labels, aiKind),
-      ).length,
-      closed: bClosed.filter(
-        (i) => widget.scope === "all" || isAi(i, labels, aiKind),
-      ).length,
+      ...countSelection(bClosed),
+      created: bCreated.filter((i) => widget.scope === "all" || matchesRule(i))
+        .length,
+      closed: bClosed.filter((i) => widget.scope === "all" || matchesRule(i))
+        .length,
     });
     cursor = cursor.plus(
       widget.interval === "week" ? { weeks: 1 } : { months: 1 },
@@ -140,12 +169,12 @@ export function reportWidget(
   }
   return {
     id: widget.id,
-    counts: count(closed, labels, aiKind),
-    breakdown: {
-      ai: count(closed, labels),
-      sdd: count(closed, labels, "sdd"),
-      hgsdlc: count(closed, labels, "hgsdlc"),
-    },
+    counts: countSelection(closed),
+    breakdown: wholeSourceFlow
+      ? {}
+      : Object.fromEntries(
+          rules.map((category) => [category.id, count(closed, [category])]),
+        ),
     buckets,
     groups:
       widget.type === "table"
@@ -162,17 +191,37 @@ export function drillIssues(
   widget: Widget,
   drill: Drill,
   zone: string,
-  labels: AiLabels | string,
+  categories: Category[],
   now?: DateTime,
 ) {
   const { from, to } = range(filters, zone, now);
-  return filtered(issues, filters, widget)
+  const rules = selectedCategories(
+    categories,
+    drill.categoryIds ?? widget.categoryIds,
+  );
+  const matchesRule = createCategoryMatcher(rules);
+  const candidates = filtered(issues, filters, widget);
+  if (
+    drill.matchedOnly &&
+    missingComponentData(
+      candidates.filter((i) =>
+        inPeriod(
+          drill.kind === "created" ? i.created : i.resolved,
+          from,
+          to,
+          zone,
+        ),
+      ),
+      rules,
+    )
+  )
+    throw new CategorySelectionError(componentDataMessage);
+  return candidates
     .filter((i) => {
       const timestamp = drill.kind === "created" ? i.created : i.resolved;
       return (
         inPeriod(timestamp, from, to, zone) &&
-        (!drill.aiOnly ||
-          isAi(i, labels, drill.aiKind ?? widgetAiKind(widget))) &&
+        (!drill.matchedOnly || matchesRule(i)) &&
         (drill.group === undefined || i[widget.groupBy] === drill.group) &&
         (!drill.bucket ||
           (timestamp &&

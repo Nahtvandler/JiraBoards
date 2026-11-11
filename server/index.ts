@@ -17,7 +17,7 @@ app.use(express.static(resolve("dist")));
 app.get("/{*path}", (_req, res) => res.sendFile(resolve("dist/index.html")));
 const server = app.listen(config.PORT, config.HOST, () => {
   console.log(
-    `AI PDLC API: http://${config.HOST}:${config.PORT} (${config.DATA_MODE})`,
+    `Jira Boards API: http://${config.HOST}:${config.PORT} (${config.DATA_MODE})`,
   );
   sync.start();
 });

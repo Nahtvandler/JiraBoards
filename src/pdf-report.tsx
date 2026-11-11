@@ -1,8 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { aiKindNames, labelsFromSource, widgetAiKind } from "../shared/ai.ts";
+import { categorySelectionName } from "../shared/categories.ts";
 import { tableColumnName } from "../shared/table.ts";
 import type {
   Bucket,
+  Category,
   Dashboard,
   DimensionFilters,
   Report,
@@ -37,9 +38,9 @@ const dimensions = (filters: DimensionFilters) =>
     .join(" · ");
 
 const styles = `
-@page { size: A4 portrait; margin: 15mm 14mm 18mm; @bottom-left { content: "AI PDLC / АНАЛИТИКА ВНЕДРЕНИЯ"; font: 8pt Arial; color: #7b869b; } @bottom-right { content: counter(page); font: 9pt Arial; color: #7b869b; } }
+@page { size: A4 portrait; margin: 15mm 14mm 18mm; @bottom-left { content: "JIRA BOARDS / АНАЛИТИКА ЗАДАЧ"; font: 8pt Arial; color: #7b869b; } @bottom-right { content: counter(page); font: 9pt Arial; color: #7b869b; } }
 * { box-sizing: border-box; } html { color-scheme: light; } body { margin: 0; color: #23334e; background: #fff; font: 10pt/1.55 "Segoe UI", Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-h1,h2,h3,p { margin: 0; } .cover { border-top: 5px solid #3566eb; padding-top: 22px; margin-bottom: 24px; } .masthead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; } .brand { letter-spacing: 2px; color: #3566eb; font-size: 10pt; font-weight: 800; } .tag { background: #edf2ff; color: #3566eb; padding: 5px 11px; border-radius: 5px; font-size: 8pt; font-weight: 700; } .eyebrow { font-size: 8pt; color: #78869c; text-transform: uppercase; letter-spacing: 1.8px; margin-bottom: 8px; } h1 { font-size: 27pt; line-height: 1.18; letter-spacing: -1px; font-weight: 750; overflow-wrap: anywhere; } .period { font-size: 15pt; margin-top: 15px; color: #3566eb; font-weight: 600; } .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; } .chip { border: 1px solid #e0e6f0; border-radius: 5px; padding: 4px 9px; font-size: 8pt; overflow-wrap: anywhere; max-width: 100%; } .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px; margin-top: 22px; padding: 15px 0; border-top: 1px solid #e4e9f2; border-bottom: 1px solid #e4e9f2; } .meta small { display: block; color: #8290a5; font-size: 8pt; } .meta strong { font-size: 9pt; font-weight: 600; } .notice { padding: 10px 13px; margin-top: 12px; border-left: 3px solid #d6a33d; background: #fff8e9; color: #7e6024; font-size: 9pt; } .section { margin: 0 0 22px; } .section-heading { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 13px; break-after: avoid; } .index { background: #edf2ff; color: #3566eb; font-size: 10pt; font-weight: 700; min-width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; border-radius: 7px; } h2 { font-size: 14pt; line-height: 1.35; overflow-wrap: anywhere; } .caption { color: #7b889d; font-size: 8pt; margin-top: 3px; overflow-wrap: anywhere; } .kpi-card { border: 1px solid #dfe6f2; border-radius: 10px; padding: 20px; background: #f8faff; break-inside: avoid; } .kpi-top { display: flex; align-items: center; gap: 28px; } .kpi-value { font-size: 44pt; color: #3566eb; letter-spacing: -2px; line-height: 1.15; font-weight: 750; } .kpi-sub { font-size: 10pt; color: #697991; } .track { height: 5px; background: #e3eafa; border-radius: 5px; margin: 16px 0; overflow: hidden; } .track span { display: block; height: 100%; background: #3566eb; } .breakdown { display: flex; gap: 22px; border-top: 1px solid #e0e7f3; padding-top: 13px; } .breakdown > div { flex: 1; } .breakdown small { display: block; color: #7b889d; font-size: 8pt; } .breakdown strong { font-size: 13pt; } .chart-panel { border: 1px solid #e0e6f0; border-radius: 9px; padding: 13px 10px 8px; margin-bottom: 10px; break-inside: avoid; } svg { display: block; width: 100%; height: auto; } svg text { font: 10px "Segoe UI", Arial, sans-serif; fill: #7b889d; } .chart-summary { display: flex; gap: 24px; margin-bottom: 12px; font-size: 9pt; } .chart-summary strong { color: #23334e; } .legend { display: flex; justify-content: flex-end; gap: 15px; color: #6f7e94; font-size: 8pt; } .legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; background: #3566eb; border-radius: 2px; margin-right: 5px; } .legend span:first-child::before { background: #b8cafb; } .chart-range { font-size: 8pt; color: #8290a5; margin-left: 8px; } table { border-collapse: collapse; width: 100%; font-size: 9pt; } thead { display: table-header-group; } tr { break-inside: avoid; } th { color: #728099; text-align: right; font-size: 8pt; padding: 9px 10px; border-bottom: 1px solid #d5dfef; background: #f3f6fc; } th:first-child,td:first-child { text-align: left; } td { text-align: right; padding: 9px 10px; border-bottom: 1px solid #e9edf5; vertical-align: top; } td:first-child { overflow-wrap: anywhere; width: 46%; } tbody tr:nth-child(even) { background: #fafbfe; } .share { color: #3566eb; font-weight: 700; } .empty { border: 1px dashed #d9e2f0; padding: 25px; border-radius: 8px; color: #8290a5; text-align: center; } .methodology { margin-top: 28px; padding-top: 18px; border-top: 2px solid #3566eb; } .methodology h2 { font-size: 12pt; margin-bottom: 10px; } .methodology p { font-size: 8pt; color: #718096; margin: 6px 0; } .query { white-space: pre-wrap; overflow-wrap: anywhere; background: #f5f7fb; padding: 10px 12px; border-radius: 5px; color: #4f607a; font: 8pt/1.6 Consolas, monospace; } .footer { border-top: 1px solid #e4e9f2; margin-top: 20px; padding-top: 10px; color: #8290a5; font-size: 8pt; display: flex; justify-content: space-between; gap: 12px; }
+h1,h2,h3,p { margin: 0; } .cover { border-top: 5px solid #3566eb; padding-top: 22px; margin-bottom: 24px; } .masthead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; } .brand { letter-spacing: 2px; color: #3566eb; font-size: 10pt; font-weight: 800; } .tag { background: #edf2ff; color: #3566eb; padding: 5px 11px; border-radius: 5px; font-size: 8pt; font-weight: 700; } .eyebrow { font-size: 8pt; color: #78869c; text-transform: uppercase; letter-spacing: 1.8px; margin-bottom: 8px; } h1 { font-size: 27pt; line-height: 1.18; letter-spacing: -1px; font-weight: 750; overflow-wrap: anywhere; } .period { font-size: 15pt; margin-top: 15px; color: #3566eb; font-weight: 600; } .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; } .chip { border: 1px solid #e0e6f0; border-radius: 5px; padding: 4px 9px; font-size: 8pt; overflow-wrap: anywhere; max-width: 100%; } .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px; margin-top: 22px; padding: 15px 0; border-top: 1px solid #e4e9f2; border-bottom: 1px solid #e4e9f2; } .meta small { display: block; color: #8290a5; font-size: 8pt; } .meta strong { font-size: 9pt; font-weight: 600; } .notice { padding: 10px 13px; margin-top: 12px; border-left: 3px solid #d6a33d; background: #fff8e9; color: #7e6024; font-size: 9pt; } .section { margin: 0 0 22px; } .section-heading { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 13px; break-after: avoid; } .index { background: #edf2ff; color: #3566eb; font-size: 10pt; font-weight: 700; min-width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; border-radius: 7px; } h2 { font-size: 14pt; line-height: 1.35; overflow-wrap: anywhere; } .caption { color: #7b889d; font-size: 8pt; margin-top: 3px; overflow-wrap: anywhere; } .kpi-card { border: 1px solid #dfe6f2; border-radius: 10px; padding: 20px; background: #f8faff; break-inside: avoid; } .kpi-top { display: flex; align-items: center; gap: 28px; } .kpi-value { font-size: 44pt; color: #3566eb; letter-spacing: -2px; line-height: 1.15; font-weight: 750; } .kpi-sub { font-size: 10pt; color: #697991; } .track { height: 5px; background: #e3eafa; border-radius: 5px; margin: 16px 0; overflow: hidden; } .track span { display: block; height: 100%; background: #3566eb; } .breakdown { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 22px; border-top: 1px solid #e0e7f3; padding-top: 13px; } .breakdown > div { min-width: 0; overflow-wrap: anywhere; } .breakdown small { display: block; color: #7b889d; font-size: 8pt; } .breakdown strong { font-size: 13pt; } .chart-panel { border: 1px solid #e0e6f0; border-radius: 9px; padding: 13px 10px 8px; margin-bottom: 10px; break-inside: avoid; } svg { display: block; width: 100%; height: auto; } svg text { font: 10px "Segoe UI", Arial, sans-serif; fill: #7b889d; } .chart-summary { display: flex; gap: 24px; margin-bottom: 12px; font-size: 9pt; } .chart-summary strong { color: #23334e; } .legend { display: flex; justify-content: flex-end; gap: 15px; color: #6f7e94; font-size: 8pt; } .legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; background: #3566eb; border-radius: 2px; margin-right: 5px; } .legend span:first-child::before { background: #b8cafb; } .chart-range { font-size: 8pt; color: #8290a5; margin-left: 8px; } table { border-collapse: collapse; width: 100%; font-size: 9pt; } thead { display: table-header-group; } tr { break-inside: avoid; } th { color: #728099; text-align: right; font-size: 8pt; padding: 9px 10px; border-bottom: 1px solid #d5dfef; background: #f3f6fc; } th:first-child,td:first-child { text-align: left; } td { text-align: right; padding: 9px 10px; border-bottom: 1px solid #e9edf5; vertical-align: top; } td:first-child { overflow-wrap: anywhere; width: 46%; } tbody tr:nth-child(even) { background: #fafbfe; } .share { color: #3566eb; font-weight: 700; } .empty { border: 1px dashed #d9e2f0; padding: 25px; border-radius: 8px; color: #8290a5; text-align: center; } .methodology { margin-top: 28px; padding-top: 18px; border-top: 2px solid #3566eb; } .methodology h2 { font-size: 12pt; margin-bottom: 10px; } .methodology p { font-size: 8pt; color: #718096; margin: 6px 0; } .query { white-space: pre-wrap; overflow-wrap: anywhere; background: #f5f7fb; padding: 10px 12px; border-radius: 5px; color: #4f607a; font: 8pt/1.6 Consolas, monospace; } .footer { border-top: 1px solid #e4e9f2; margin-top: 20px; padding-top: 10px; color: #8290a5; font-size: 8pt; display: flex; justify-content: space-between; gap: 12px; }
 @media screen { body { max-width: 794px; padding: 48px 52px; margin: auto; } }
 @media print { .cover, .section-heading, .methodology h2 { break-inside: avoid; } h2,h3 { break-after: avoid; } p { orphans: 3; widows: 3; } }
 `;
@@ -87,7 +88,7 @@ function Chart({
       viewBox={`0 0 ${width} ${height}`}
       role="img"
       aria-label={
-        coverage ? "Динамика покрытия AI" : "Заведено и закрыто задач"
+        coverage ? "Динамика покрытия категорий" : "Заведено и закрыто задач"
       }
     >
       {[0, 1, 2, 3, 4].map((i) => {
@@ -131,7 +132,7 @@ function Chart({
                   stroke="#3566eb"
                   strokeWidth={2}
                 />
-                <title>{`${b.label}: ${percent(b.coverage)} · ${b.ai} / ${b.total}`}</title>
+                <title>{`${b.label}: ${percent(b.coverage)} · ${b.matched} / ${b.total}`}</title>
                 {buckets.length <= 9 && (
                   <text x={x(i)} y={y(b.coverage) - 9} textAnchor="middle">
                     {percent(b.coverage)}
@@ -184,16 +185,19 @@ function WidgetSection({
   widget,
   data,
   index,
+  categories,
 }: {
   widget: Widget;
   data: WidgetReport;
   index: number;
+  categories: Category[];
 }) {
-  const kind = widgetAiKind(widget),
-    aiName = aiKindNames[kind];
+  const categoryName = categorySelectionName(categories, widget.categoryIds);
   const coverage = widget.type === "coverage";
   const scope =
-    widget.type === "flow" && widget.scope === "all" ? "Все задачи" : aiName;
+    widget.type === "flow" && widget.scope === "all"
+      ? "Вся выборка"
+      : categoryName;
   const filters = dimensions(widget.filters);
   return (
     <section className="section">
@@ -211,19 +215,22 @@ function WidgetSection({
             {filters && ` · Дополнительно: ${filters}`}
             {widget.type === "table" && (
               <>
-                {widget.hideZeroRows && ` · Строки с 0 ${aiName} скрыты`}
-                {` · Сортировка: ${tableColumnName(widget, widget.sortBy, aiName)}, по ${widget.sortDirection === "asc" ? "возрастанию" : "убыванию"}`}
+                {widget.hideZeroRows && ` · Строки с 0 ${categoryName} скрыты`}
+                {` · Сортировка: ${tableColumnName(widget, widget.sortBy, categoryName)}, по ${widget.sortDirection === "asc" ? "возрастанию" : "убыванию"}`}
               </>
             )}
           </p>
         </div>
       </div>
-      {widget.type === "kpi" ? (
+      {data.unavailableReason ? (
+        <p className="notice">{data.unavailableReason}</p>
+      ) : widget.type === "kpi" ? (
         <div className="kpi-card">
           <div className="kpi-top">
             <div className="kpi-value">{percent(data.counts.coverage)}</div>
             <div className="kpi-sub">
-              <strong>{number(data.counts.ai)}</strong> задач · {aiName}
+              <strong>{number(data.counts.matched)}</strong> задач ·{" "}
+              {categoryName}
               <br />
               из {number(data.counts.total)} закрытых за период
             </div>
@@ -232,15 +239,19 @@ function WidgetSection({
             <span style={{ width: `${data.counts.coverage ?? 0}%` }} />
           </div>
           <div className="breakdown">
-            {(["ai", "sdd", "hgsdlc"] as const).map((method) => (
-              <div key={method}>
-                <small>{aiKindNames[method]}</small>
-                <strong>{number(data.breakdown[method].ai)}</strong>{" "}
-                <span className="caption">
-                  / {percent(data.breakdown[method].coverage)}
-                </span>
-              </div>
-            ))}
+            {categories
+              .filter((category) => data.breakdown[category.id])
+              .map((category) => (
+                <div key={category.id}>
+                  <small>{category.name}</small>
+                  <strong>
+                    {number(data.breakdown[category.id].matched)}
+                  </strong>{" "}
+                  <span className="caption">
+                    / {percent(data.breakdown[category.id].coverage)}
+                  </span>
+                </div>
+              ))}
           </div>
         </div>
       ) : widget.type === "table" ? (
@@ -249,7 +260,7 @@ function WidgetSection({
             <thead>
               <tr>
                 <th>{widget.groupBy === "team" ? "Команда" : "Исполнитель"}</th>
-                <th>{aiName}</th>
+                <th>{categoryName}</th>
                 <th>Всего закрыто</th>
                 <th>Доля</th>
               </tr>
@@ -258,7 +269,7 @@ function WidgetSection({
               {data.groups.map((group) => (
                 <tr key={group.name}>
                   <td>{group.name}</td>
-                  <td>{number(group.ai)}</td>
+                  <td>{number(group.matched)}</td>
                   <td>{number(group.total)}</td>
                   <td className="share">{percent(group.coverage)}</td>
                 </tr>
@@ -268,7 +279,7 @@ function WidgetSection({
         ) : (
           <div className="empty">
             {widget.hideZeroRows
-              ? `За выбранный период нет закрытых задач · ${aiName}. Строки с нулевым покрытием скрыты.`
+              ? `За выбранный период нет закрытых задач · ${categoryName}. Строки с нулевым покрытием скрыты.`
               : "За выбранный период нет закрытых задач"}
           </div>
         )
@@ -278,7 +289,8 @@ function WidgetSection({
             {coverage ? (
               <span>
                 <strong>{percent(data.counts.coverage)}</strong> ·{" "}
-                {number(data.counts.ai)} из {number(data.counts.total)} закрытых
+                {number(data.counts.matched)} из {number(data.counts.total)}{" "}
+                закрытых
               </span>
             ) : (
               <>
@@ -361,14 +373,14 @@ export function renderPdfReport({
         <body>
           <header className="cover">
             <div className="masthead">
-              <span className="brand">AI PDLC / ANALYTICS</span>
+              <span className="brand">JIRA BOARDS / ANALYTICS</span>
               <span className="tag">
                 {status.mode === "demo"
                   ? "ДЕМОНСТРАЦИОННЫЙ ОТЧЁТ"
                   : "ОТЧЁТ ПО ДАННЫМ JIRA"}
               </span>
             </div>
-            <p className="eyebrow">Аналитика внедрения AI</p>
+            <p className="eyebrow">Аналитика задач Jira</p>
             <h1>{dashboard.name}</h1>
             <p className="period">
               {date(report.from)} — {date(report.to)}
@@ -448,6 +460,7 @@ export function renderPdfReport({
               widget={widget}
               data={byId.get(widget.id)!}
               index={index}
+              categories={dashboard.source.categories}
             />
           ))}
           {!dashboard.widgets.length && (
@@ -456,32 +469,29 @@ export function renderPdfReport({
           <section className="methodology">
             <h2>Как читать отчёт</h2>
             <p>
-              Покрытие = задачи с выбранными AI-метками, закрытые за период /
-              все закрытые задачи за тот же период × 100%. При отсутствии
-              закрытых задач доля не определена и обозначается «—».
+              Покрытие = закрытые задачи, соответствующие хотя бы одной из
+              выбранных категорий / все закрытые задачи за тот же период × 100%.
+              При отсутствии закрытых задач доля обозначается «—».
             </p>
             <p>
-              Все AI — объединение меток без повторного счёта задач. SDD —
-              выполнение вручную с AI, HGSDLC — автономный флоу. Задача с обеими
-              метками входит в оба метода; сумма методов может превышать общий
-              итог.
+              Категории могут пересекаться. В объединении каждая задача
+              учитывается один раз; сумма отдельных категорий может превышать
+              общий итог. Для меток используется точное совпадение с учётом
+              регистра, для компонентов — ID.
             </p>
             <p>
-              «Заведено» — по дате создания, «Закрыто» — по дате resolutiondate.
-              Даты включаются целиком в часовом поясе отчёта. Используются
-              текущие атрибуты задач. Дополнительные фильтры виджетов
-              пересекаются с общими фильтрами.
+              «Заведено» — по дате создания, «Закрыто» — по resolutiondate.
+              Используются текущие атрибуты задач. Дополнительные фильтры
+              виджетов пересекаются с общими фильтрами. Полная выборка задаётся
+              JQL.
             </p>
-            <p>
-              <strong>Метки всех AI:</strong>{" "}
-              {labelsFromSource(dashboard.source).ai.join(", ") || "Не заданы"}
-              <br />
-              <strong>SDD:</strong>{" "}
-              {dashboard.source.sddLabels.join(", ") || "Не заданы"}
-              <br />
-              <strong>HGSDLC:</strong>{" "}
-              {dashboard.source.hgsdlcLabels.join(", ") || "Не заданы"}
-            </p>
+            {dashboard.source.categories.map((category) => (
+              <p key={category.id}>
+                <strong>{category.name}</strong> ·{" "}
+                {category.field === "labels" ? "Метки" : "Компоненты (ID)"}:{" "}
+                {category.values.join(", ")}
+              </p>
+            ))}
             <p>
               <strong>
                 {status.stale
@@ -493,7 +503,7 @@ export function renderPdfReport({
             <pre className="query">{dashboard.source.jql}</pre>
           </section>
           <footer className="footer">
-            <span>AI PDLC · Engineering Analytics</span>
+            <span>Jira Boards · Analytics</span>
             <span>{timestamp(generatedAt, report.timezone)}</span>
           </footer>
         </body>

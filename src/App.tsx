@@ -41,8 +41,7 @@ import {
   newWidget,
   sourceSettingsSchema,
   type SourceSettings,
-  type AiLabels,
-  type AiKind,
+  type Category,
   type Dashboard,
   type DeletedDashboard,
   type DimensionFilters,
@@ -56,13 +55,10 @@ import {
   type WidgetReport,
 } from "../shared/model.ts";
 import {
-  aiKindNames,
-  aiKindDescriptions,
-  defaultAiLabels,
-  isAi,
-  widgetAiKind,
-  labelsFromSource,
-} from "../shared/ai.ts";
+  categorySelectionName,
+  matchesCategory,
+} from "../shared/categories.ts";
+import { CategoryPicker } from "./CategoryPicker.tsx";
 import { createMetadataLoader, metadataPollDelay } from "./metadata.ts";
 import { tableColumnName } from "../shared/table.ts";
 import { api } from "./api.ts";
@@ -78,7 +74,7 @@ const kinds: { type: Widget["type"]; title: string; desc: string }[] = [
   {
     type: "kpi",
     title: "KPI покрытия",
-    desc: "Доля AI PDLC и число закрытых задач",
+    desc: "Доля выбранных категорий и число закрытых задач",
   },
   {
     type: "coverage",
@@ -93,7 +89,7 @@ const kinds: { type: Widget["type"]; title: string; desc: string }[] = [
   {
     type: "flow",
     title: "Заведено / Закрыто",
-    desc: "Поток всех задач или только AI PDLC",
+    desc: "Поток всей выборки или выбранных категорий",
   },
 ];
 const presets = [
@@ -247,7 +243,7 @@ function DialogFrame({
       >
         <div className="drawer-heading">
           <div>
-            <span className="eyebrow">AI PDLC / ДАШБОРД</span>
+            <span className="eyebrow">JIRA BOARDS / ДАШБОРД</span>
             <h2>{title}</h2>
           </div>
           <button
@@ -267,9 +263,11 @@ function TableSortHeader({
   widget,
   column,
   onSort,
+  categories,
 }: {
   widget: Widget;
   column: Widget["sortBy"];
+  categories: Category[];
   onSort: (column: Widget["sortBy"]) => void;
 }) {
   const active = widget.sortBy === column;
@@ -283,7 +281,7 @@ function TableSortHeader({
   const label = tableColumnName(
     widget,
     column,
-    aiKindNames[widgetAiKind(widget)],
+    categorySelectionName(categories, widget.categoryIds),
   );
   const title = `${label}: сортировать по ${nextDirection === "asc" ? "возрастанию" : "убыванию"}`;
   return (
@@ -328,7 +326,8 @@ function WidgetCard({
   onDrop,
   onDrill,
   onScope,
-  onKind,
+  onCategories,
+  categories,
   onSort,
 }: {
   widget: Widget;
@@ -342,13 +341,13 @@ function WidgetCard({
   onDrop: (id: string) => void;
   onDrill: (drill: Partial<Drill>, title: string) => void;
   onScope: (scope: Widget["scope"]) => void;
-  onKind: (kind: AiKind) => void;
+  onCategories: (ids: Widget["categoryIds"]) => void;
+  categories: Category[];
   onSort: (column: Widget["sortBy"]) => void;
 }) {
   const Icon = icons[widget.type];
   const hasFilter = Object.values(widget.filters).some(Boolean);
-  const aiKind = widgetAiKind(widget),
-    aiName = aiKindNames[aiKind];
+  const categoryName = categorySelectionName(categories, widget.categoryIds);
   return (
     <section
       className={`card widget widget-${widget.type} ${edit ? "editable" : ""}`}
@@ -419,34 +418,41 @@ function WidgetCard({
           <span className="help" tabIndex={0} aria-label="Методика расчёта">
             <CircleHelp size={16} />
             <span className="help-tip">
-              AI-задачи / все закрытые за период. Используются текущие метки,
-              команда и исполнитель, дата закрытия — resolutiondate. При
-              отсутствии закрытых задач доля не определена. Все AI — объединение
-              меток без повторного счёта задач. SDD — вручную с AI, HGSDLC —
-              автономный флоу. Задача с обеими метками входит в оба метода,
-              поэтому сумма методов может превышать общий итог.
+              Задачи выбранных категорий / все закрытые за период. Используются
+              текущие значения полей, команда и исполнитель, дата закрытия —
+              resolutiondate. При отсутствии закрытых задач доля не определена.
+              Категории объединяются без повторного счёта задач. Задача может
+              входить в несколько категорий, поэтому сумма категорий может
+              превышать общий итог.
             </span>
           </span>
         )}
-        <select
-          className="method-select"
-          aria-label={`Метод: ${widget.title}`}
-          value={widget.type === "flow" ? widget.scope : widget.aiKind}
-          onChange={(e) =>
-            widget.type === "flow"
-              ? onScope(e.target.value as Widget["scope"])
-              : onKind(e.target.value as AiKind)
-          }
-        >
-          {widget.type === "flow" && <option value="all">Все задачи</option>}
-          {(["ai", "sdd", "hgsdlc"] as const).map((kind) => (
-            <option key={kind} value={kind}>
-              {aiKindNames[kind]}
-            </option>
-          ))}
-        </select>
+        {widget.type === "flow" && (
+          <select
+            className="method-select"
+            aria-label={`Выборка: ${widget.title}`}
+            value={widget.scope}
+            onChange={(e) => onScope(e.target.value as Widget["scope"])}
+          >
+            <option value="all">Вся выборка</option>
+            <option value="categories">По категориям</option>
+          </select>
+        )}
+        {(widget.type !== "flow" || widget.scope === "categories") && (
+          <CategoryPicker
+            categories={categories}
+            value={widget.categoryIds}
+            onChange={onCategories}
+            label={`Категории: ${widget.title}`}
+          />
+        )}
       </div>
-      {!data && widget.type !== "table" ? (
+      {data?.unavailableReason ? (
+        <div className="widget-unavailable" role="status">
+          <CircleHelp size={21} />
+          <p>{data.unavailableReason}</p>
+        </div>
+      ) : !data && widget.type !== "table" ? (
         <div className="widget-loading">
           <LoaderCircle className="spin" size={22} /> Загружаем данные
         </div>
@@ -457,7 +463,10 @@ function WidgetCard({
               <button
                 className="kpi-value"
                 onClick={() =>
-                  onDrill({ aiOnly: true }, `Закрытые задачи · ${aiName}`)
+                  onDrill(
+                    { matchedOnly: true },
+                    `Закрытые задачи · ${categoryName}`,
+                  )
                 }
               >
                 {pct(data.counts.coverage)}
@@ -466,11 +475,14 @@ function WidgetCard({
               <div className="kpi-sub">
                 <button
                   onClick={() =>
-                    onDrill({ aiOnly: true }, `Закрытые задачи · ${aiName}`)
+                    onDrill(
+                      { matchedOnly: true },
+                      `Закрытые задачи · ${categoryName}`,
+                    )
                   }
                 >
-                  <strong>{data.counts.ai}</strong>{" "}
-                  {aiName === "Все AI" ? "AI-задач" : `задач ${aiName}`}
+                  <strong>{data.counts.matched}</strong>{" "}
+                  {`задач · ${categoryName}`}
                 </button>
                 <span>из</span>
                 <button onClick={() => onDrill({}, "Все закрытые задачи")}>
@@ -482,39 +494,50 @@ function WidgetCard({
               </div>
               <p className="muted">
                 {data.counts.total
-                  ? `Доля ${aiName} среди всех закрытых задач`
+                  ? `Доля ${categoryName} среди всех закрытых задач`
                   : "За выбранный период нет закрытых задач"}
               </p>
-              <div className="ai-breakdown" aria-label="Разбивка по методам AI">
-                {(["sdd", "hgsdlc"] as const).map((kind) => (
-                  <button
-                    key={kind}
-                    onClick={() =>
-                      onDrill(
-                        { aiOnly: true, aiKind: kind },
-                        `Закрытые задачи · ${aiKindNames[kind]}`,
-                      )
-                    }
-                    aria-label={`${aiKindNames[kind]}: ${data.breakdown[kind].ai} задач`}
-                  >
-                    <span>
-                      <strong>{aiKindNames[kind]}</strong>
-                      <small>{aiKindDescriptions[kind]}</small>
-                    </span>
-                    <span className="breakdown-numbers">
-                      <strong>{data.breakdown[kind].ai}</strong>
-                      <small>{pct(data.breakdown[kind].coverage)}</small>
-                    </span>
-                  </button>
-                ))}
+              <div
+                className="category-breakdown"
+                aria-label="Разбивка по категориям"
+              >
+                {categories
+                  .filter((c) => data.breakdown[c.id])
+                  .map((category) => (
+                    <button
+                      key={category.id}
+                      onClick={() =>
+                        onDrill(
+                          { matchedOnly: true, categoryIds: [category.id] },
+                          `Закрытые задачи · ${category.name}`,
+                        )
+                      }
+                    >
+                      <span>
+                        <strong>{category.name}</strong>
+                        <small>
+                          {category.field === "labels" ? "Метки" : "Компоненты"}
+                        </small>
+                      </span>
+                      <span className="breakdown-numbers">
+                        <strong>{data.breakdown[category.id].matched}</strong>
+                        <small>
+                          {pct(data.breakdown[category.id].coverage)}
+                        </small>
+                      </span>
+                    </button>
+                  ))}
                 <small className="muted">
-                  Доли от всех закрытых задач. Методы могут пересекаться.
+                  Доли от всех закрытых задач. Категории могут пересекаться.
+                  {!categories.length &&
+                    " Добавьте категории в настройках дашборда."}
+                  {widget.categoryIds?.length === 0 && " Категории не выбраны."}
                 </small>
               </div>
               <div className="kpi-footer">
                 <span className="dot blue" /> По дате закрытия{" "}
                 <span className="spacer" />
-                <span className="tag">{aiName}</span>
+                <span className="tag">{categoryName}</span>
               </div>
             </div>
           )}
@@ -533,7 +556,7 @@ function WidgetCard({
                   <span className="spacer" />
                   <span className="muted">
                     {widget.scope !== "all"
-                      ? `Выборка: ${aiName}`
+                      ? `Выборка: ${categoryName}`
                       : "Все задачи в выборке"}
                   </span>
                 </div>
@@ -552,6 +575,7 @@ function WidgetCard({
                 <Charts
                   widget={widget}
                   buckets={data.buckets}
+                  categoryName={categoryName}
                   onDrill={onDrill}
                 />
               )}
@@ -563,11 +587,12 @@ function WidgetCard({
                 <table aria-busy={!data}>
                   <thead>
                     <tr>
-                      {(["name", "ai", "total", "coverage"] as const).map(
+                      {(["name", "matched", "total", "coverage"] as const).map(
                         (column) => (
                           <TableSortHeader
                             key={column}
                             widget={widget}
+                            categories={categories}
                             column={column}
                             onSort={onSort}
                           />
@@ -606,15 +631,15 @@ function WidgetCard({
                         <td>
                           <button
                             className="number-link"
-                            aria-label={`${g.name}: ${g.ai} задач · ${aiName}`}
+                            aria-label={`${g.name}: ${g.matched} задач · ${categoryName}`}
                             onClick={() =>
                               onDrill(
-                                { group: g.name, aiOnly: true },
-                                `${g.name} · ${aiName}`,
+                                { group: g.name, matchedOnly: true },
+                                `${g.name} · ${categoryName}`,
                               )
                             }
                           >
-                            {g.ai}
+                            {g.matched}
                           </button>
                         </td>
                         <td>
@@ -631,8 +656,8 @@ function WidgetCard({
                             className="table-percent"
                             onClick={() =>
                               onDrill(
-                                { group: g.name, aiOnly: true },
-                                `${g.name} · ${aiName}`,
+                                { group: g.name, matchedOnly: true },
+                                `${g.name} · ${categoryName}`,
                               )
                             }
                           >
@@ -652,7 +677,7 @@ function WidgetCard({
                   <Table2 size={24} />
                   <strong>
                     {widget.hideZeroRows
-                      ? `Нет закрытых задач · ${aiName}`
+                      ? `Нет закрытых задач · ${categoryName}`
                       : "Нет закрытых задач"}
                   </strong>
                   <span>
@@ -665,7 +690,7 @@ function WidgetCard({
               <div className="table-footer">
                 Текущие {widget.groupBy === "team" ? "команды" : "исполнители"}{" "}
                 · по закрытым задачам
-                {widget.hideZeroRows && ` · строки с 0 ${aiName} скрыты`}
+                {widget.hideZeroRows && ` · строки с 0 ${categoryName} скрыты`}
               </div>
             </>
           )}
@@ -677,11 +702,13 @@ function WidgetCard({
 function WidgetEditor({
   widget,
   options,
+  categories,
   onSave,
   onClose,
 }: {
   widget: Widget;
   options: Options;
+  categories: Category[];
   onSave: (w: Widget) => void;
   onClose: () => void;
 }) {
@@ -738,24 +765,32 @@ function WidgetEditor({
             </select>
           </label>
         )}
-        <label className="field">
-          {value.type === "flow" ? "Выборка" : "Метод выполнения"}
-          <select
-            value={value.type === "flow" ? value.scope : value.aiKind}
-            onChange={(e) =>
-              setValue(
-                value.type === "flow"
-                  ? { ...value, scope: e.target.value as Widget["scope"] }
-                  : { ...value, aiKind: e.target.value as AiKind },
-              )
-            }
-          >
-            {value.type === "flow" && <option value="all">Все задачи</option>}
-            <option value="ai">Все AI — без повторного счёта</option>
-            <option value="sdd">SDD — вручную с AI</option>
-            <option value="hgsdlc">HGSDLC — автономный флоу</option>
-          </select>
-        </label>
+        {value.type === "flow" && (
+          <label className="field">
+            Выборка
+            <select
+              value={value.scope}
+              onChange={(e) =>
+                setValue({ ...value, scope: e.target.value as Widget["scope"] })
+              }
+            >
+              <option value="all">Вся выборка</option>
+              <option value="categories">По категориям</option>
+            </select>
+          </label>
+        )}
+        {(value.type !== "flow" || value.scope === "categories") && (
+          <>
+            <h3>Категории задач</h3>
+            <CategoryPicker
+              inline
+              categories={categories}
+              value={value.categoryIds}
+              onChange={(categoryIds) => setValue({ ...value, categoryIds })}
+              label="Категории виджета"
+            />
+          </>
+        )}
         {value.type === "table" && (
           <>
             <div className="divider" />
@@ -768,12 +803,12 @@ function WidgetEditor({
                   setValue({ ...value, hideZeroRows: e.target.checked })
                 }
               />
-              <span>Скрывать строки с 0 AI-задач</span>
+              <span>Скрывать строки без задач выбранных категорий</span>
             </label>
             <p className="muted table-settings-note">
-              Учитывается выбранный метод: {aiKindNames[value.aiKind]}. Расчёт
-              покрытия использует все закрытые задачи выбранной команды или
-              исполнителя.
+              Выбрано: {categorySelectionName(categories, value.categoryIds)}.
+              Расчёт покрытия использует все закрытые задачи выбранной команды
+              или исполнителя.
             </p>
             <label className="field">
               Сортировка
@@ -786,13 +821,13 @@ function WidgetEditor({
                   })
                 }
               >
-                {(["name", "ai", "total", "coverage"] as const).map(
+                {(["name", "matched", "total", "coverage"] as const).map(
                   (column) => (
                     <option key={column} value={column}>
                       {tableColumnName(
                         value,
                         column,
-                        aiKindNames[value.aiKind],
+                        categorySelectionName(categories, value.categoryIds),
                       )}
                     </option>
                   ),
@@ -860,14 +895,14 @@ function IssueDrawer({
   selection,
   filters,
   zone,
-  labels,
+  categories,
   onClose,
 }: {
   dashboardId: string;
   selection: { widget: Widget; drill: Partial<Drill>; title: string };
   filters: Filters;
   zone: string;
-  labels: AiLabels;
+  categories: Category[];
   onClose: () => void;
 }) {
   const [result, setResult] = useState<{
@@ -973,22 +1008,19 @@ function IssueDrawer({
                               {i.key}
                               <ArrowUpRight size={12} />
                             </a>
-                            {(["sdd", "hgsdlc"] as const)
-                              .filter((kind) => isAi(i, labels, kind))
-                              .map((kind) => (
+                            {categories
+                              .filter((category) =>
+                                matchesCategory(i, category),
+                              )
+                              .map((category) => (
                                 <span
-                                  key={kind}
+                                  key={category.id}
                                   className="tag blue-tag"
-                                  title={aiKindDescriptions[kind]}
+                                  title={`${category.field === "labels" ? "Метки" : "Компоненты"}: ${category.values.join(", ")}`}
                                 >
-                                  {aiKindNames[kind]}
+                                  {category.name}
                                 </span>
                               ))}
-                            {isAi(i, labels) &&
-                              !isAi(i, labels, "sdd") &&
-                              !isAi(i, labels, "hgsdlc") && (
-                                <span className="tag blue-tag">AI PDLC</span>
-                              )}
                           </div>
                           <div className="issue-title">{i.summary}</div>
                           <span className="muted">
@@ -1061,37 +1093,60 @@ function IssueDrawer({
 
 function SourceEditor({
   source,
+  options,
+  widgets,
   demo,
   onSave,
   onClose,
 }: {
   source: SourceSettings;
+  options: Options;
+  widgets: Widget[];
   demo: boolean;
   onSave: (source: SourceSettings) => Promise<void>;
   onClose: () => void;
 }) {
   const [jql, setJql] = useState(source.jql);
-  const [ai, setAi] = useState(source.aiLabels.join(", "));
-  const [sdd, setSdd] = useState(source.sddLabels.join(", "));
-  const [hgsdlc, setHgsdlc] = useState(source.hgsdlcLabels.join(", "));
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+  const [categories, setCategories] = useState<Category[]>(
+    structuredClone(source.categories),
+  );
+  const [draftValues, setDraftValues] = useState<Record<string, string>>(
+    Object.fromEntries(
+      source.categories.map((c) => [c.id, c.values.join(", ")]),
+    ),
+  );
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const close = useCallback(() => {
     if (!busy) onClose();
   }, [busy, onClose]);
-  const split = (value: string) =>
-    value
-      .split(/[,\n]/)
-      .map((v) => v.trim())
-      .filter(Boolean);
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const change = (id: string, patch: Partial<Category>) => {
+    setCategories((current) =>
+      current.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    );
+    if (patch.values)
+      setDraftValues((current) => ({
+        ...current,
+        [id]: patch.values!.join(", "),
+      }));
+  };
+  const split = (value: string) => [
+    ...new Set(
+      value
+        .split(/[,\n]/)
+        .map((v) => v.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
     setError("");
     const parsed = sourceSettingsSchema.safeParse({
       jql,
-      aiLabels: split(ai),
-      sddLabels: split(sdd),
-      hgsdlcLabels: split(hgsdlc),
+      categories: categories.map((c) => ({
+        ...c,
+        values: split(draftValues[c.id] ?? c.values.join(",")),
+      })),
     });
     if (!parsed.success) {
       setError(parsed.error.issues[0].message);
@@ -1110,7 +1165,7 @@ function SourceEditor({
     <DialogFrame title="Настройки дашборда" onClose={close}>
       <form className="drawer-content source-editor" onSubmit={save}>
         <p className="muted">
-          JQL и метки сохраняются для этого дашборда. Адрес Jira и учётные
+          JQL и категории сохраняются для этого дашборда. Адрес Jira и учётные
           данные задаются в .env на сервере.
         </p>
         <label className="field">
@@ -1129,51 +1184,197 @@ function SourceEditor({
         <div className="info-note">
           <CircleHelp size={17} />
           <span>
-            Включите задачи с AI-метками и без них. Не ограничивайте JQL датой
-            создания: иначе потеряются старые задачи, закрытые в выбранном
-            периоде.
+            JQL задаёт всю выборку. Для расчёта долей включите задачи как
+            входящие, так и не входящие в категории. Период и фильтры виджетов
+            применяются к сохранённому набору.
           </span>
         </div>
         <div className="divider" />
-        <h3>Метки AI</h3>
+        <h3>Категории задач</h3>
         <p className="muted">
-          Перечислите метки через запятую. Метки SDD и HGSDLC автоматически
-          входят в общий AI-итог; общие метки можно оставить пустыми. Регистр
-          учитывается.
+          Дайте категории имя, выберите поле Jira и укажите значения. Задача
+          подходит при точном совпадении хотя бы одного значения. В виджетах
+          можно объединять несколько категорий без повторного счёта задач.
         </p>
-        <label className="field">
-          Общие AI-метки
-          <input
-            value={ai}
-            onChange={(e) => setAi(e.target.value)}
-            disabled={busy}
-            placeholder="ai-pdlc, other-ai"
-          />
-        </label>
-        <label className="field">
-          SDD — вручную с AI
-          <input
-            value={sdd}
-            onChange={(e) => setSdd(e.target.value)}
-            disabled={busy}
-            placeholder="FD_SDD"
-          />
-        </label>
-        <label className="field">
-          HGSDLC — автономный флоу
-          <input
-            value={hgsdlc}
-            onChange={(e) => setHgsdlc(e.target.value)}
-            disabled={busy}
-            placeholder="FD_HGSDLC"
-          />
-        </label>
+        <fieldset className="category-editor-list" disabled={busy}>
+          {categories.map((category, index) => {
+            const usedBy = widgets.filter((w) =>
+              w.categoryIds?.includes(category.id),
+            );
+            return (
+              <section
+                className="category-editor-card"
+                key={category.id}
+                aria-label={`Категория ${index + 1}`}
+              >
+                <div className="category-editor-heading">
+                  <strong>Категория {index + 1}</strong>
+                  <button
+                    type="button"
+                    className="icon-button danger"
+                    disabled={usedBy.length > 0}
+                    aria-label={`Удалить категорию ${index + 1}`}
+                    title={
+                      usedBy.length
+                        ? "Сначала уберите категорию из выбора виджетов"
+                        : "Удалить категорию"
+                    }
+                    onClick={() =>
+                      setCategories((current) =>
+                        current.filter((c) => c.id !== category.id),
+                      )
+                    }
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+                <label className="field">
+                  Название
+                  <input
+                    aria-label={`Название категории ${index + 1}`}
+                    value={category.name}
+                    maxLength={80}
+                    required
+                    placeholder="Например, SDD"
+                    onChange={(e) =>
+                      change(category.id, { name: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="field">
+                  Поле Jira
+                  <select
+                    aria-label={`Поле категории ${index + 1}`}
+                    value={category.field}
+                    onChange={(e) =>
+                      change(category.id, {
+                        field: e.target.value as Category["field"],
+                        values: [],
+                      })
+                    }
+                  >
+                    <option value="labels">Метки (labels)</option>
+                    <option value="components">Компоненты (components)</option>
+                  </select>
+                </label>
+                {category.field === "components" && (
+                  <label className="field">
+                    Компоненты из сохранённой выборки
+                    <select
+                      multiple
+                      size={Math.min(5, Math.max(2, options.components.length))}
+                      aria-label={`Компоненты категории ${index + 1}`}
+                      value={category.values}
+                      onChange={(e) =>
+                        change(category.id, {
+                          values: [
+                            ...new Set(
+                              Array.from(
+                                e.target.selectedOptions,
+                                (option) => option.value,
+                              ),
+                            ),
+                          ],
+                        })
+                      }
+                    >
+                      {category.values
+                        .filter(
+                          (id) => !options.components.some((c) => c.id === id),
+                        )
+                        .map((id) => (
+                          <option key={id} value={id}>
+                            ID {id} · нет в текущем кеше
+                          </option>
+                        ))}
+                      {options.components.map((component) => (
+                        <option
+                          key={`${component.project}:${component.id}`}
+                          value={component.id}
+                        >
+                          {component.name} · {component.project} · ID{" "}
+                          {component.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label className="field">
+                  {category.field === "labels"
+                    ? "Значения меток через запятую"
+                    : "ID компонентов через запятую"}
+                  <input
+                    aria-label={`Значения категории ${index + 1}`}
+                    value={
+                      draftValues[category.id] ?? category.values.join(", ")
+                    }
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setDraftValues((current) => ({
+                        ...current,
+                        [category.id]: raw,
+                      }));
+                      setCategories((current) =>
+                        current.map((c) =>
+                          c.id === category.id
+                            ? { ...c, values: split(raw) }
+                            : c,
+                        ),
+                      );
+                    }}
+                    placeholder={
+                      category.field === "labels"
+                        ? "FD_SDD, another-label"
+                        : "10001, 10002"
+                    }
+                  />
+                </label>
+                <p className="muted small-note">
+                  {category.field === "labels"
+                    ? "Регистр учитывается: FD_SDD и SDD — разные значения."
+                    : "Компонент хранится по ID, чтобы одинаковые названия в разных проектах не смешивались. Для первого расчёта может понадобиться обновление данных."}
+                </p>
+                {!!usedBy.length && (
+                  <p className="muted small-note">
+                    Используется в виджетах:{" "}
+                    {usedBy.map((w) => w.title).join(", ")}. Для удаления
+                    сначала измените их выбор категорий.
+                  </p>
+                )}
+              </section>
+            );
+          })}
+          {!categories.length && (
+            <p className="category-empty">
+              Категорий пока нет. Поток всей выборки работает без них.
+            </p>
+          )}
+          <button
+            className="button"
+            type="button"
+            disabled={categories.length >= 30}
+            onClick={() =>
+              setCategories((current) => [
+                ...current,
+                {
+                  id: crypto.randomUUID(),
+                  name: "",
+                  field: "labels",
+                  values: [],
+                },
+              ])
+            }
+          >
+            <Plus size={16} />
+            Добавить категорию
+          </button>
+        </fieldset>
         {demo && (
           <div className="info-note">
             <Database size={17} />
             <span>
-              В демо JQL сохраняется, но к синтетическим задачам не применяется.
-              Проверка и выполнение JQL доступны после подключения Jira.
+              Демо использует синтетические задачи, включая компоненты. JQL
+              сохраняется, но не выполняется.
             </span>
           </div>
         )}
@@ -1186,8 +1387,8 @@ function SourceEditor({
           <button
             className="button"
             type="button"
-            onClick={close}
             disabled={busy}
+            onClick={close}
           >
             Отмена
           </button>
@@ -1213,6 +1414,7 @@ export default function App() {
       teams: [],
       assignees: [],
       issueTypes: [],
+      components: [],
     });
   const [reportFor, setReportFor] = useState("");
   const [report, setReport] = useState<Report>(),
@@ -1251,9 +1453,7 @@ export default function App() {
     JSON.stringify([d.id, d.source, d.filters, d.widgets, revision]);
   const reportFingerprint = dashboard ? reportKey(dashboard) : "";
   const reportCurrent = reportFor === reportFingerprint;
-  const dashboardLabels = dashboard
-    ? labelsFromSource(dashboard.source)
-    : defaultAiLabels;
+  const dashboardCategories = dashboard?.source.categories ?? [];
   const sourceFingerprint = JSON.stringify(dashboard?.source);
   const lastSync = useRef<string | null>(null);
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
@@ -1280,7 +1480,7 @@ export default function App() {
     lastSync.current = null;
     setDashboard(d);
     setStatus(undefined);
-    setOptions({ teams: [], assignees: [], issueTypes: [] });
+    setOptions({ teams: [], assignees: [], issueTypes: [], components: [] });
     setReport(undefined);
   };
   useEffect(() => {
@@ -1544,7 +1744,12 @@ export default function App() {
         setDashboard(undefined);
         setReport(undefined);
         setStatus(undefined);
-        setOptions({ teams: [], assignees: [], issueTypes: [] });
+        setOptions({
+          teams: [],
+          assignees: [],
+          issueTypes: [],
+          components: [],
+        });
         localStorage.removeItem("ai-pdlc-dashboard");
       }
       setSelection(undefined);
@@ -1629,12 +1834,12 @@ export default function App() {
   return (
     <div className="app-shell">
       <aside className={`sidebar ${sidebar ? "sidebar-open" : ""}`}>
-        <a className="brand" href="/" aria-label="AI PDLC, главная">
+        <a className="brand" href="/" aria-label="Jira Boards, главная">
           <span className="brand-mark">
             <Layers3 size={22} />
           </span>
           <span>
-            AI PDLC<span className="brand-sub">ENGINEERING ANALYTICS</span>
+            Jira Boards<span className="brand-sub">JIRA ANALYTICS</span>
           </span>
         </a>
         <div className="workspace">
@@ -1695,12 +1900,12 @@ export default function App() {
             </div>
           </div>
           <p>
-            Измеряйте внедрение.
+            Следите за задачами.
             <br />
             Находите точки роста.
           </p>
           <div className="sidebar-version">
-            AI PDLC Dashboard <span>v0.1</span>
+            Jira Boards <span>v0.1</span>
           </div>
         </div>
       </aside>
@@ -1731,9 +1936,9 @@ export default function App() {
         <main>
           <div className="page-heading">
             <div>
-              <div className="eyebrow">АНАЛИТИКА ВНЕДРЕНИЯ</div>
+              <div className="eyebrow">АНАЛИТИКА ЗАДАЧ</div>
               <h1>
-                {dashboard?.name ?? "AI PDLC Dashboard"}
+                {dashboard?.name ?? "Jira Boards"}
                 <button
                   className="icon-button title-edit"
                   onClick={() => openName("rename")}
@@ -1743,7 +1948,7 @@ export default function App() {
                   <Pencil size={15} />
                 </button>
               </h1>
-              <p>Как AI становится частью вашего процесса разработки</p>
+              <p>Задачи, команды и процессы в одном месте</p>
             </div>
             <div className="heading-actions">
               <button
@@ -1873,6 +2078,25 @@ export default function App() {
               </button>
             </div>
           )}
+          {status?.fieldsPending && (
+            <div className="error-banner" role="status">
+              <Database size={17} />
+              <div>
+                В сохранённом наборе ещё нет компонентов.
+                <small>
+                  Обновите данные Jira. Виджеты по меткам продолжают работать,
+                  расчёты по компонентам появятся после успешной выгрузки.
+                </small>
+              </div>
+              <button
+                className="text-button"
+                disabled={refreshing || status.running}
+                onClick={() => void syncNow()}
+              >
+                Обновить
+              </button>
+            </div>
+          )}
           {status?.stale && (
             <div className="error-banner" role="status">
               <Database size={17} />
@@ -1985,7 +2209,11 @@ export default function App() {
                   <span className="status-separator">·</span>По закрытым задачам
                 </span>
                 <span className="label-caption">
-                  Метки <code>{dashboardLabels.ai.join(", ")}</code>
+                  Категории{" "}
+                  <code>
+                    {dashboardCategories.map((c) => c.name).join(", ") ||
+                      "Не заданы"}
+                  </code>
                 </span>
               </div>
               {edit && (
@@ -2043,7 +2271,10 @@ export default function App() {
                         setSelection({ widget: w, drill, title })
                       }
                       onScope={(scope) => updateWidget({ ...w, scope })}
-                      onKind={(aiKind) => updateWidget({ ...w, aiKind })}
+                      categories={dashboardCategories}
+                      onCategories={(categoryIds) =>
+                        updateWidget({ ...w, categoryIds })
+                      }
                       onSort={(sortBy) =>
                         updateWidget({
                           ...w,
@@ -2069,8 +2300,7 @@ export default function App() {
                   </span>
                   <h2>Ваш дашборд начинается здесь</h2>
                   <p>
-                    Добавьте первый виджет, чтобы увидеть данные по внедрению AI
-                    PDLC.
+                    Добавьте первый виджет, чтобы увидеть данные по задачам.
                   </p>
                   <button
                     className="button primary"
@@ -2130,7 +2360,7 @@ export default function App() {
           )}
           <footer className="page-footer">
             <span>
-              <Layers3 size={14} /> AI PDLC Analytics
+              <Layers3 size={14} /> Jira Boards
             </span>
             <span>
               {status?.mode === "demo"
@@ -2299,6 +2529,8 @@ export default function App() {
       {settingsOpen && dashboard && (
         <SourceEditor
           source={dashboard.source}
+          options={options}
+          widgets={dashboard.widgets}
           demo={status?.mode !== "jira"}
           onSave={saveSource}
           onClose={closeSettings}
@@ -2308,6 +2540,7 @@ export default function App() {
         <WidgetEditor
           widget={editing}
           options={options}
+          categories={dashboardCategories}
           onSave={(w) => {
             updateWidget(w);
             setEditing(undefined);
@@ -2321,7 +2554,7 @@ export default function App() {
           selection={selection}
           filters={dashboard.filters}
           zone={status?.timezone ?? "Europe/Moscow"}
-          labels={dashboardLabels}
+          categories={dashboardCategories}
           onClose={closeSelection}
         />
       )}

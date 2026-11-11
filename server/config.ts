@@ -4,10 +4,10 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   sourceSettingsSchema,
-  type AiLabels,
+  defaultSourceSettings,
+  legacyCategories,
   type SourceSettings,
 } from "../shared/model.ts";
-import { labelsFromSource } from "../shared/ai.ts";
 const schema = z.object({
   DATA_MODE: z.enum(["demo", "jira"]).default("demo"),
   LOG_LEVEL: z
@@ -53,11 +53,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     throw new Error("AI_LABELS должен содержать хотя бы одну метку.");
   const sdd = splitLabels(c.AI_SDD_LABELS),
     hgsdlc = splitLabels(c.AI_HGSDLC_LABELS);
-  const aiLabels: AiLabels = {
-    ai: [...new Set([...baseLabels, ...sdd, ...hgsdlc])],
-    sdd,
-    hgsdlc,
-  };
+  const categories = [
+    "AI_LABEL",
+    "AI_LABELS",
+    "AI_SDD_LABELS",
+    "AI_HGSDLC_LABELS",
+  ].some((key) => env[key] !== undefined)
+    ? legacyCategories(baseLabels, sdd, hgsdlc)
+    : structuredClone(defaultSourceSettings.categories);
   if (!DateTime.now().setZone(c.REPORT_TIMEZONE).isValid)
     throw new Error("Некорректный REPORT_TIMEZONE");
   let projectTeams: Record<string, string>;
@@ -96,15 +99,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
         c.JIRA_JQL,
         c.JIRA_TEAM_FIELD,
         projectTeams,
-        ...(c.DATA_MODE === "demo" ? [aiLabels] : []),
+        ...(c.DATA_MODE === "demo"
+          ? [categories.map(({ id, field, values }) => [id, field, values])]
+          : []),
       ]),
     )
     .digest("hex");
   const sourceDefaults = sourceSettingsSchema.parse({
     jql: c.JIRA_JQL,
-    aiLabels: baseLabels,
-    sddLabels: sdd,
-    hgsdlcLabels: hgsdlc,
+    categories,
   });
   const connectionKey = createHash("sha256")
     .update(
@@ -119,7 +122,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     .digest("hex");
   return {
     ...c,
-    aiLabels,
+    categories,
     projectTeams,
     source,
     sourceDefaults,
@@ -132,7 +135,7 @@ export function configForSource(
   config: Config,
   settings: SourceSettings,
 ): Config {
-  const aiLabels = labelsFromSource(settings);
+  const categories = settings.categories;
   const source = createHash("sha256")
     .update(
       JSON.stringify([
@@ -142,11 +145,13 @@ export function configForSource(
         settings.jql,
         config.JIRA_TEAM_FIELD,
         config.projectTeams,
-        ...(config.DATA_MODE === "demo" ? [aiLabels] : []),
+        ...(config.DATA_MODE === "demo"
+          ? [categories.map(({ id, field, values }) => [id, field, values])]
+          : []),
       ]),
     )
     .digest("hex");
-  return { ...config, JIRA_JQL: settings.jql, aiLabels, source };
+  return { ...config, JIRA_JQL: settings.jql, categories, source };
 }
 
 export function jqlFingerprint(jql: string) {

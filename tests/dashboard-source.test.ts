@@ -66,7 +66,9 @@ test("legacy JQL and labels migrate once; saved settings survive restart and cha
     assert.deepEqual(store.dashboard(d.id)!.source, env.sourceDefaults);
     assert.equal(new SyncService(store, env).issues(d.id)[0].key, "A-1");
     const saved = changeQuery(store, store.dashboard(d.id)!, "project = SAVED");
-    saved.source.aiLabels = ["saved-label"];
+    saved.source.categories.find((c) => c.id === "legacy-ai")!.values = [
+      "saved-label",
+    ];
     store.saveDashboard(saved, d.id);
     store.close();
     store = new Store(
@@ -77,7 +79,12 @@ test("legacy JQL and labels migrate once; saved settings survive restart and cha
       }).sourceDefaults,
     );
     assert.equal(store.dashboard(d.id)!.source.jql, "project = SAVED");
-    assert.deepEqual(store.dashboard(d.id)!.source.aiLabels, ["saved-label"]);
+    assert.deepEqual(
+      store
+        .dashboard(d.id)!
+        .source.categories.find((c) => c.id === "legacy-ai")!.values,
+      ["saved-label"],
+    );
     const { source: _source, ...oldClientInput } = store.dashboard(d.id)!;
     store.saveDashboard({ ...oldClientInput, name: "Renamed" }, d.id);
     assert.equal(store.dashboard(d.id)!.source.jql, "project = SAVED");
@@ -124,9 +131,14 @@ test("same JQL shares one download while each dashboard retains its own label cl
         name: "Other labels",
         source: {
           ...a.source,
-          aiLabels: [],
-          sddLabels: ["different-sdd"],
-          hgsdlcLabels: [],
+          categories: [
+            {
+              id: "sdd",
+              name: "SDD",
+              field: "labels",
+              values: ["different-sdd"],
+            },
+          ],
         },
       });
     let calls = 0;
@@ -140,8 +152,16 @@ test("same JQL shares one download while each dashboard retains its own label cl
       sync.configuration(a.id).source,
       sync.configuration(b.id).source,
     );
-    assert.ok(sync.status(a.id).aiLabels.sdd.includes("FD_SDD"));
-    assert.deepEqual(sync.status(b.id).aiLabels.sdd, ["different-sdd"]);
+    assert.ok(
+      sync
+        .status(a.id)
+        .categories.find((c) => c.id === "sdd")!
+        .values.includes("FD_SDD"),
+    );
+    assert.deepEqual(
+      sync.status(b.id).categories.find((c) => c.id === "sdd")!.values,
+      ["different-sdd"],
+    );
   } finally {
     store.close();
   }
@@ -332,7 +352,7 @@ test("HTTP settings select dashboard reports/options/drill, persist, sync Jira J
         filters: period,
         widgets: a.widgets,
       });
-      assert.equal(report.data.widgets[0].breakdown.sdd.ai, sdd);
+      assert.equal(report.data.widgets[0].breakdown.sdd.matched, sdd);
       assert.equal(
         (await request(`/status?dashboardId=${id}`)).data.dashboardId,
         id,
@@ -351,7 +371,12 @@ test("HTTP settings select dashboard reports/options/drill, persist, sync Jira J
       `/dashboards/${b.id}`,
       {
         ...b,
-        source: { ...b.source, sddLabels: ["FD_HGSDLC"], hgsdlcLabels: [] },
+        source: {
+          ...b.source,
+          categories: [
+            { id: "sdd", name: "SDD", field: "labels", values: ["FD_HGSDLC"] },
+          ],
+        },
       },
       "PUT",
     );
@@ -362,7 +387,7 @@ test("HTTP settings select dashboard reports/options/drill, persist, sync Jira J
       filters: period,
       widgets: a.widgets,
     });
-    assert.equal(report.data.widgets[0].breakdown.sdd.ai, 1);
+    assert.equal(report.data.widgets[0].breakdown.sdd.matched, 1);
     const invalid = await request(
       `/dashboards/${b.id}`,
       { ...b, source: { ...b.source, jql: "" } },
@@ -373,12 +398,21 @@ test("HTTP settings select dashboard reports/options/drill, persist, sync Jira J
       `/dashboards/${b.id}`,
       {
         ...b,
-        source: { ...b.source, aiLabels: [], sddLabels: [], hgsdlcLabels: [] },
+        source: {
+          ...b.source,
+          categories: [
+            { id: "empty", name: "Empty", field: "labels", values: [] },
+          ],
+        },
       },
       "PUT",
     );
     assert.equal(noLabels.status, 400);
-    assert.equal(store.dashboard(b.id)!.source.sddLabels[0], "FD_HGSDLC");
+    assert.equal(
+      store.dashboard(b.id)!.source.categories.find((c) => c.id === "sdd")!
+        .values[0],
+      "FD_HGSDLC",
+    );
     const injected = await request(
       `/dashboards/${b.id}`,
       {

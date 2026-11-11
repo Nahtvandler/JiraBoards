@@ -21,14 +21,15 @@ const status = (dashboardId: string, dataVersion: string): SyncStatus => ({
   mode: "jira",
   intervalMinutes: 15,
   timezone: "Europe/Moscow",
-  aiLabel: "ai-pdlc",
-  aiLabels: { ai: ["ai-pdlc"], sdd: [], hgsdlc: [] },
+  categories: [],
+  fieldsPending: false,
   jiraUrl: "https://jira.example.com",
 });
 const options: Options = {
   teams: ["A"],
   assignees: ["Anna"],
   issueTypes: ["Task"],
+  components: [],
 };
 const config = () =>
   loadConfig({
@@ -103,7 +104,12 @@ test("one scheduled cycle downloads each distinct JQL once even with many dashbo
     store.saveDashboard({
       ...first,
       name: `Copy ${i}`,
-      source: { ...first.source, sddLabels: [`SDD-${i}`] },
+      source: {
+        ...first.source,
+        categories: [
+          { id: "sdd", name: "SDD", field: "labels", values: [`SDD-${i}`] },
+        ],
+      },
     });
   for (let i = 0; i < 4; i++)
     store.saveDashboard({
@@ -212,7 +218,12 @@ test("status/options GETs and label changes never trigger Jira downloads", async
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ...d,
-        source: { ...d.source, sddLabels: ["NEW-SDD"] },
+        source: {
+          ...d.source,
+          categories: [
+            { id: "sdd", name: "SDD", field: "labels", values: ["NEW-SDD"] },
+          ],
+        },
       }),
     });
     assert.equal(updated.status, 200);

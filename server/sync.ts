@@ -7,6 +7,7 @@ import type {
   SyncStatus,
   SyncProgress,
 } from "../shared/model.ts";
+import { missingComponentData } from "../shared/categories.ts";
 import { demoIssues } from "./demo.ts";
 import { fetchJira } from "./jira.ts";
 import type { Store } from "./store.ts";
@@ -76,6 +77,7 @@ export class SyncService {
   }
   private snapshotStatus(dashboard: Dashboard, config: Config): SyncStatus {
     const active = this.activeSource(dashboard.id, config);
+    const issues = this.store.issues(active);
     return {
       queryHash: jqlFingerprint(config.JIRA_JQL),
       progress: this.pending.has(config.source)
@@ -87,12 +89,12 @@ export class SyncService {
       lastSuccess: this.store.state(active).lastSuccess,
       error: this.store.state(config.source).error,
       running: this.pending.has(config.source),
-      count: this.store.issues(active).length,
+      count: issues.length,
+      fieldsPending: missingComponentData(issues, config.categories),
       mode: config.DATA_MODE,
       intervalMinutes: config.SYNC_INTERVAL_MINUTES,
       timezone: config.REPORT_TIMEZONE,
-      aiLabel: dashboard.source.aiLabels[0] ?? "",
-      aiLabels: config.aiLabels,
+      categories: dashboard.source.categories,
       jiraUrl: config.DATA_MODE === "jira" ? config.JIRA_URL : null,
     };
   }
@@ -133,7 +135,7 @@ export class SyncService {
             const issues = this.loader
               ? await this.loader(config, controller.signal)
               : config.DATA_MODE === "demo"
-                ? demoIssues(config.REPORT_TIMEZONE, config.aiLabels)
+                ? demoIssues(config.REPORT_TIMEZONE, config.categories)
                 : await fetchJira(config, fetch, {
                     logger: log,
                     signal: controller.signal,
@@ -143,6 +145,12 @@ export class SyncService {
                     },
                   });
             controller.signal.throwIfAborted();
+            if (missingComponentData(issues, config.categories))
+              log.warn("jira.components_unavailable", {
+                issuesWithoutComponents: issues.filter(
+                  (issue) => !Array.isArray(issue.components),
+                ).length,
+              });
             this.store.success(config.source, issues);
             log.info("sync.completed", {
               issues: issues.length,

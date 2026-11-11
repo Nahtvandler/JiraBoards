@@ -36,7 +36,8 @@ function fixture(): PdfSnapshot {
       to: "2026-04-30",
       team: "Платформа",
     };
-    dashboard.widgets[2].scope = "sdd";
+    dashboard.widgets[2].scope = "categories";
+    dashboard.widgets[2].categoryIds = ["sdd"];
     const issues: Issue[] = Array.from({ length: 37 }, (_, i) => ({
       id: String(i),
       key: `TEST-${i}`,
@@ -45,7 +46,10 @@ function fixture(): PdfSnapshot {
       type: "Задача",
       team: "Платформа",
       assignee: `Исполнитель ${i}`,
-      labels: i < 7 ? [dashboard.source.sddLabels[0]] : [],
+      labels:
+        i < 7
+          ? [dashboard.source.categories.find((c) => c.id === "sdd")!.values[0]]
+          : [],
       created: "2026-04-01T12:00:00Z",
       resolved: "2026-04-15T12:00:00Z",
       status: "Закрыто",
@@ -63,7 +67,7 @@ function fixture(): PdfSnapshot {
           dashboard.filters,
           widget,
           "Europe/Moscow",
-          status.aiLabels,
+          status.categories,
           DateTime.fromISO("2026-04-16"),
         ),
       ),

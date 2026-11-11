@@ -8,6 +8,14 @@ import {
   reportWidget,
 } from "../server/analytics.ts";
 import { defaultFilters, newWidget, type Issue } from "../shared/model.ts";
+const categories = [
+  {
+    id: "legacy-ai",
+    name: "Метка",
+    field: "labels" as const,
+    values: ["ai-pdlc"],
+  },
+];
 const zone = "Europe/Moscow";
 const filters = {
   ...defaultFilters,
@@ -35,16 +43,16 @@ test("coverage 14/40 = 35%; both drill-down selections match", () => {
   const issues = Array.from({ length: 40 }, (_, i) =>
     issue(String(i), { labels: i < 14 ? ["ai-pdlc"] : [] }),
   );
-  const result = reportWidget(issues, filters, w, zone, "ai-pdlc");
-  assert.deepEqual(result.counts, { ai: 14, total: 40, coverage: 35 });
+  const result = reportWidget(issues, filters, w, zone, categories);
+  assert.deepEqual(result.counts, { matched: 14, total: 40, coverage: 35 });
   assert.equal(
     drillIssues(
       issues,
       filters,
       w,
-      { kind: "closed", aiOnly: true },
+      { kind: "closed", matchedOnly: true },
       zone,
-      "ai-pdlc",
+      categories,
     ).length,
     14,
   );
@@ -53,21 +61,25 @@ test("coverage 14/40 = 35%; both drill-down selections match", () => {
       issues,
       filters,
       w,
-      { kind: "closed", aiOnly: false },
+      { kind: "closed", matchedOnly: false },
       zone,
-      "ai-pdlc",
+      categories,
     ).length,
     40,
   );
 });
 test("empty period and zero denominator produce null instead of 0%", () => {
-  assert.deepEqual(count([], "ai-pdlc"), { ai: 0, total: 0, coverage: null });
+  assert.deepEqual(count([], categories), {
+    matched: 0,
+    total: 0,
+    coverage: null,
+  });
   const data = reportWidget(
     [issue("1", { resolved: null })],
     filters,
     w,
     zone,
-    "ai-pdlc",
+    categories,
   );
   assert.equal(data.counts.coverage, null);
   assert.ok(data.buckets.every((b) => b.coverage === null));
@@ -81,9 +93,9 @@ test("created before period, closed inside: included only in closed flow", () =>
     filters,
     newWidget("flow", "flow"),
     zone,
-    "ai-pdlc",
+    categories,
   );
-  assert.equal(data.counts.ai, 1);
+  assert.equal(data.counts.matched, 1);
   assert.equal(data.created, 0);
   assert.equal(
     data.buckets.reduce((s, b) => s + b.closed, 0),
@@ -101,7 +113,7 @@ test("Moscow inclusive day boundaries and partial weekly buckets", () => {
     issue("3", { resolved: "2026-04-30T21:00:00Z" }),
     issue("4", { resolved: "2026-03-31T20:59:59Z" }),
   ];
-  const data = reportWidget(issues, filters, w, zone, "ai-pdlc");
+  const data = reportWidget(issues, filters, w, zone, categories);
   assert.equal(data.counts.total, 2);
   assert.equal(
     data.buckets.reduce((n, b) => n + b.total, 0),
@@ -113,9 +125,9 @@ test("Moscow inclusive day boundaries and partial weekly buckets", () => {
         issues,
         filters,
         w,
-        { kind: "closed", aiOnly: false, bucket: bucket.key },
+        { kind: "closed", matchedOnly: false, bucket: bucket.key },
         zone,
-        "ai-pdlc",
+        categories,
       ).length,
       bucket.total,
     );
@@ -129,7 +141,7 @@ test("widget filters intersect global filters, do not overwrite them", () => {
       { ...filters, team: "Платформа" },
       widget,
       zone,
-      "ai-pdlc",
+      categories,
     ).counts.total,
     0,
   );
@@ -148,23 +160,23 @@ test("monthly flow, AI scope, missing attributes and group drill-down", () => {
   const widget = {
     ...newWidget("flow", "w"),
     interval: "month" as const,
-    scope: "ai" as const,
+    scope: "categories" as const,
   };
-  const result = reportWidget(issues, filters, widget, zone, "ai-pdlc");
+  const result = reportWidget(issues, filters, widget, zone, categories);
   assert.equal(result.buckets[0].created, 2);
   assert.equal(result.buckets[0].closed, 1);
-  const table = reportWidget(issues, filters, w, zone, "ai-pdlc");
+  const table = reportWidget(issues, filters, w, zone, categories);
   for (const g of table.groups)
     assert.equal(
       drillIssues(
         issues,
         filters,
         w,
-        { kind: "closed", group: g.name, aiOnly: true },
+        { kind: "closed", group: g.name, matchedOnly: true },
         zone,
-        "ai-pdlc",
+        categories,
       ).length,
-      g.ai,
+      g.matched,
     );
 });
 test("presets are relative to reporting timezone; invalid dates rejected", () => {
@@ -187,9 +199,9 @@ test("period outside all issue dates is empty for coverage and both flows", () =
     emptyFilters,
     w,
     zone,
-    "ai-pdlc",
+    categories,
   );
-  assert.deepEqual(data.counts, { ai: 0, total: 0, coverage: null });
+  assert.deepEqual(data.counts, { matched: 0, total: 0, coverage: null });
   assert.equal(data.created, 0);
   assert.ok(
     data.buckets.every(

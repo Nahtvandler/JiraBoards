@@ -9,6 +9,7 @@ import {
 import { drillIssues, range, reportWidget } from "./analytics.ts";
 import type { Config } from "./config.ts";
 import type { Store } from "./store.ts";
+import { CategorySelectionError } from "../shared/categories.ts";
 import { DashboardNotFound, type SyncService } from "./sync.ts";
 
 export function createApp(store: Store, config: Config, sync: SyncService) {
@@ -33,7 +34,7 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     }
     next();
   });
-  app.use(express.json({ limit: "256kb" }));
+  app.use(express.json({ limit: "1mb" }));
   const dashboardId = (value: unknown) =>
     z.string().min(1).max(100).optional().parse(value);
   app.get("/api/status", (req, res) =>
@@ -52,6 +53,23 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
       teams: unique("team"),
       assignees: unique("assignee"),
       issueTypes: unique("type"),
+      components: [
+        ...new Map(
+          issues.flatMap((issue) =>
+            (issue.components ?? []).map(
+              (component) =>
+                [
+                  `${issue.project}:${component.id}`,
+                  { ...component, project: issue.project },
+                ] as const,
+            ),
+          ),
+        ).values(),
+      ].sort(
+        (a, b) =>
+          a.name.localeCompare(b.name, "ru") ||
+          a.project.localeCompare(b.project),
+      ),
     });
   });
   app.get("/api/dashboards", (_req, res) => res.json(store.dashboards()));
@@ -78,7 +96,7 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     }
     res.json(dashboard);
     const status = sync.status(dashboard.id);
-    if (status.stale || !status.lastSuccess)
+    if (status.stale || status.fieldsPending || !status.lastSuccess)
       void sync.run(dashboard.id, "restore");
   });
   app.post("/api/dashboards", (req, res) => {
@@ -86,7 +104,8 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     range(input.filters, config.REPORT_TIMEZONE);
     const dashboard = store.saveDashboard(input);
     res.status(201).json(dashboard);
-    if (!sync.status(dashboard.id).lastSuccess)
+    const status = sync.status(dashboard.id);
+    if (!status.lastSuccess || status.fieldsPending)
       void sync.run(dashboard.id, "new-dashboard");
   });
   app.put("/api/dashboards/:id", (req, res) => {
@@ -102,9 +121,11 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     const dashboard = store.saveDashboard(input, req.params.id);
     res.json(dashboard);
     sync.cancelUnused();
-    // Jira labels are evaluated against cached issues. Only a changed query
-    // (or a demo dataset definition) needs another source download.
-    if (previousQuery !== sync.configuration(dashboard.id).source)
+    // Category rules use cached fields; an old snapshot may need components.
+    if (
+      previousQuery !== sync.configuration(dashboard.id).source ||
+      sync.status(dashboard.id).fieldsPending
+    )
       void sync.run(dashboard.id, "settings");
   });
   const reportInput = z.object({
@@ -126,7 +147,7 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
           filters,
           w,
           config.REPORT_TIMEZONE,
-          queryConfig.aiLabels,
+          queryConfig.categories,
         ),
       ),
     });
@@ -149,7 +170,7 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
       widget,
       drill,
       config.REPORT_TIMEZONE,
-      queryConfig.aiLabels,
+      queryConfig.categories,
     );
     const q = search.trim().toLocaleLowerCase("ru");
     const issues = q
@@ -178,13 +199,17 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
       res: express.Response,
       _next: express.NextFunction,
     ) => {
+      if (err instanceof CategorySelectionError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
       if (err instanceof DashboardNotFound) {
         res.status(404).json({ error: err.message });
         return;
       }
       if (err instanceof ZodError) {
         res.status(400).json({
-          error: "Некорректные параметры запроса.",
+          error: err.issues[0]?.message ?? "Некорректные параметры запроса.",
           details: err.issues.map((i) => `${i.path.join(".")}: ${i.message}`),
         });
         return;
