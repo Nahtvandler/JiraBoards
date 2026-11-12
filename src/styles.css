@@ -2159,6 +2159,26 @@ tbody tr:last-child td {
   margin: 15px 0 20px;
   min-width: 0;
 }
+.bitbucket-editor legend {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+}
+.bitbucket-editor > .muted {
+  font-size: 12px;
+  line-height: 1.7;
+  margin: 10px 0 16px;
+}
+.bitbucket-editor details summary {
+  cursor: pointer;
+  color: #536581;
+  font-size: 12px;
+  margin: 14px 0 8px;
+}
+.bitbucket-editor textarea {
+  font-family: monospace;
+  font-size: 11px;
+}
 .category-popover .category-choices {
   margin: 0;
 }

@@ -66,6 +66,13 @@ export function demoIssues(
       assignee: people[Math.floor(rand() * people.length)],
       labels: [...new Set([...categoryLabels, "demo"])],
       components,
+      signals: [
+        ...new Set(
+          matching
+            .filter((c) => c.field === "signals")
+            .flatMap((c) => c.values),
+        ),
+      ],
       created: created.toISO()!,
       resolved: done ? created.plus({ days: lag }).toISO()! : null,
       status: done ? "Закрыто" : n % 2 ? "В работе" : "Открыто",

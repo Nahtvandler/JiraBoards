@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  bitbucketSettingsSchema,
+  type GitEvidence,
+  type GitStatus,
+} from "./git.ts";
 
 export type Component = { id: string; name: string };
 export type Issue = {
@@ -12,6 +17,8 @@ export type Issue = {
   labels: string[];
   // Missing on old cached snapshots; [] explicitly means no components.
   components?: Component[];
+  signals?: string[];
+  signalEvidence?: GitEvidence[];
   created: string;
   resolved: string | null;
   status: string;
@@ -36,7 +43,7 @@ export const categorySchema = z
   .object({
     id: z.string().min(1).max(100),
     name: z.string().trim().min(1, "Укажите название категории").max(80),
-    field: z.enum(["labels", "components"]),
+    field: z.enum(["labels", "components", "signals"]),
     values: valuesSchema.refine(
       (values) => values.length > 0,
       "Укажите хотя бы одно значение",
@@ -59,6 +66,7 @@ const canonicalSourceSchema = z
   .object({
     jql: z.string().trim().min(1, "Укажите JQL").max(20000),
     categories: z.array(categorySchema).max(30),
+    bitbucket: bitbucketSettingsSchema.optional(),
   })
   .strict()
   .superRefine((source, ctx) => {
@@ -304,6 +312,7 @@ export type SyncProgress = {
   total: number | null;
 };
 export type SyncStatus = {
+  git?: GitStatus;
   queryHash: string;
   progress: SyncProgress | null;
   dataVersion: string;

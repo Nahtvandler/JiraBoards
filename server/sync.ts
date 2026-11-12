@@ -11,6 +11,7 @@ import { missingComponentData } from "../shared/categories.ts";
 import { demoIssues } from "./demo.ts";
 import { fetchJira } from "./jira.ts";
 import type { Store } from "./store.ts";
+import { GitSyncService, type GitLoader } from "./git-sync.ts";
 
 type SyncTrigger =
   "manual" | "startup" | "interval" | "settings" | "new-dashboard" | "restore";
@@ -18,6 +19,7 @@ type SyncTrigger =
 export class DashboardNotFound extends Error {}
 
 export class SyncService {
+  readonly gitSync: GitSyncService;
   private pending = new Map<string, Promise<void>>();
   private controllers = new Map<string, AbortController>();
   private progress = new Map<string, SyncProgress>();
@@ -29,7 +31,10 @@ export class SyncService {
     private store: Store,
     private config: Config,
     private loader?: (config: Config, signal?: AbortSignal) => Promise<Issue[]>,
-  ) {}
+    gitLoader?: GitLoader,
+  ) {
+    this.gitSync = new GitSyncService(store, config, gitLoader);
+  }
 
   private dashboard(id?: string): Dashboard {
     const dashboard = id
@@ -46,6 +51,7 @@ export class SyncService {
     return this.store.cachedSource(id, config.connectionKey) ?? config.source;
   }
   cancelUnused() {
+    this.gitSync.cancelUnused();
     const wanted = new Set(
       this.store
         .dashboards()
@@ -66,7 +72,10 @@ export class SyncService {
   issues(id?: string): Issue[] {
     const dashboard = this.dashboard(id),
       config = this.configuration(dashboard.id);
-    return this.store.issues(this.activeSource(dashboard.id, config));
+    const issues = this.store.issues(this.activeSource(dashboard.id, config));
+    return this.config.DATA_MODE === "demo"
+      ? issues
+      : this.gitSync.enrich(issues, dashboard.source.bitbucket);
   }
   status(id?: string): SyncStatus {
     const dashboard = this.dashboard(id);
@@ -78,12 +87,14 @@ export class SyncService {
   private snapshotStatus(dashboard: Dashboard, config: Config): SyncStatus {
     const active = this.activeSource(dashboard.id, config);
     const issues = this.store.issues(active);
+    const git = this.gitSync.status(dashboard.source.bitbucket);
     return {
       queryHash: jqlFingerprint(config.JIRA_JQL),
       progress: this.pending.has(config.source)
         ? (this.progress.get(config.source) ?? null)
         : null,
-      dataVersion: `${active}:${this.store.state(active).lastSuccess ?? "empty"}`,
+      dataVersion: `${active}:${this.store.state(active).lastSuccess ?? "empty"}:${git?.version ?? "no-git"}`,
+      ...(git ? { git } : {}),
       dashboardId: dashboard.id,
       stale: active !== config.source,
       lastSuccess: this.store.state(active).lastSuccess,
@@ -103,6 +114,7 @@ export class SyncService {
       config = this.configuration(dashboard.id);
     if (this.stopped) return this.status(dashboard.id);
     this.cancelUnused();
+    const gitPending = this.gitSync.run(dashboard.id);
     if (this.controllers.get(config.source)?.signal.aborted) {
       await this.pending.get(config.source);
       if (!this.store.dashboard(dashboard.id))
@@ -185,7 +197,7 @@ export class SyncService {
         });
       this.pending.set(config.source, pending);
     }
-    await pending;
+    await Promise.all([pending, gitPending]);
     if (!this.store.dashboard(dashboard.id))
       return this.snapshotStatus(dashboard, config);
     // An obsolete in-flight query may fill its cache but must not replace a
@@ -235,6 +247,7 @@ export class SyncService {
     if (this.started) return;
     this.started = true;
     this.stopped = false;
+    this.gitSync.start();
     jiraLogger(this.config).info("sync.scheduler_started", {
       intervalMinutes: this.config.SYNC_INTERVAL_MINUTES,
       dashboards: this.store.dashboards().length,
@@ -250,9 +263,11 @@ export class SyncService {
     this.started = false;
     this.stopped = true;
     clearInterval(this.timer);
+    const gitStopped = this.gitSync.stop();
     for (const controller of this.controllers.values())
       controller.abort(new DOMException("Server stopping", "AbortError"));
     if (this.scheduled) await this.scheduled;
     await Promise.allSettled([...this.pending.values()]);
+    await gitStopped;
   }
 }

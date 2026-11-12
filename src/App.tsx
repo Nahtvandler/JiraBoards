@@ -1,3 +1,5 @@
+import { BitbucketEditor } from "./BitbucketEditor.tsx";
+import { categoryFieldName, type BitbucketSettings } from "../shared/git.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -515,9 +517,7 @@ function WidgetCard({
                     >
                       <span>
                         <strong>{category.name}</strong>
-                        <small>
-                          {category.field === "labels" ? "Метки" : "Компоненты"}
-                        </small>
+                        <small>{categoryFieldName(category.field)}</small>
                       </span>
                       <span className="breakdown-numbers">
                         <strong>{data.breakdown[category.id].matched}</strong>
@@ -1016,13 +1016,28 @@ function IssueDrawer({
                                 <span
                                   key={category.id}
                                   className="tag blue-tag"
-                                  title={`${category.field === "labels" ? "Метки" : "Компоненты"}: ${category.values.join(", ")}`}
+                                  title={`${categoryFieldName(category.field)}: ${category.values.join(", ")}`}
                                 >
                                   {category.name}
                                 </span>
                               ))}
                           </div>
                           <div className="issue-title">{i.summary}</div>
+                          {!!i.signalEvidence?.length && (
+                            <details className="muted small-note">
+                              <summary>Основания признаков Git</summary>
+                              {i.signalEvidence.map((e) => (
+                                <p key={`${e.repository}:${e.signal}`}>
+                                  {e.signal} · {e.repository} · {e.branch}
+                                  <br />
+                                  {e.path} · {e.commit.slice(0, 12)} ·{" "}
+                                  {e.linkedBy === "commit"
+                                    ? "ключ в коммите"
+                                    : "ключ в ветке"}
+                                </p>
+                              ))}
+                            </details>
+                          )}
                           <span className="muted">
                             {i.type} · {i.status}
                           </span>
@@ -1107,6 +1122,10 @@ function SourceEditor({
   onClose: () => void;
 }) {
   const [jql, setJql] = useState(source.jql);
+  const [bitbucket, setBitbucket] = useState<BitbucketSettings | undefined>(
+    source.bitbucket,
+  );
+  const [rulesError, setRulesError] = useState("");
   const [categories, setCategories] = useState<Category[]>(
     structuredClone(source.categories),
   );
@@ -1141,8 +1160,13 @@ function SourceEditor({
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     setError("");
+    if (rulesError) {
+      setError(rulesError);
+      return;
+    }
     const parsed = sourceSettingsSchema.safeParse({
       jql,
+      ...(bitbucket ? { bitbucket } : {}),
       categories: categories.map((c) => ({
         ...c,
         values: split(draftValues[c.id] ?? c.values.join(",")),
@@ -1190,11 +1214,19 @@ function SourceEditor({
           </span>
         </div>
         <div className="divider" />
+        <BitbucketEditor
+          value={bitbucket}
+          onChange={setBitbucket}
+          disabled={busy}
+          onError={setRulesError}
+        />
+        <div className="divider" />
         <h3>Категории задач</h3>
         <p className="muted">
-          Дайте категории имя, выберите поле Jira и укажите значения. Задача
-          подходит при точном совпадении хотя бы одного значения. В виджетах
-          можно объединять несколько категорий без повторного счёта задач.
+          Дайте категории имя, выберите источник признака и укажите значения.
+          Задача подходит при точном совпадении хотя бы одного значения. В
+          виджетах можно объединять несколько категорий без повторного счёта
+          задач.
         </p>
         <fieldset className="category-editor-list" disabled={busy}>
           {categories.map((category, index) => {
@@ -1242,19 +1274,21 @@ function SourceEditor({
                   />
                 </label>
                 <label className="field">
-                  Поле Jira
+                  Источник категории
                   <select
                     aria-label={`Поле категории ${index + 1}`}
                     value={category.field}
                     onChange={(e) =>
                       change(category.id, {
                         field: e.target.value as Category["field"],
-                        values: [],
+                        values:
+                          e.target.value === "signals" ? ["openspec"] : [],
                       })
                     }
                   >
                     <option value="labels">Метки (labels)</option>
                     <option value="components">Компоненты (components)</option>
+                    <option value="signals">Признаки Git (OpenSpec)</option>
                   </select>
                 </label>
                 {category.field === "components" && (
@@ -1302,7 +1336,9 @@ function SourceEditor({
                 <label className="field">
                   {category.field === "labels"
                     ? "Значения меток через запятую"
-                    : "ID компонентов через запятую"}
+                    : category.field === "signals"
+                      ? "ID признаков через запятую"
+                      : "ID компонентов через запятую"}
                   <input
                     aria-label={`Значения категории ${index + 1}`}
                     value={
@@ -1325,14 +1361,18 @@ function SourceEditor({
                     placeholder={
                       category.field === "labels"
                         ? "FD_SDD, another-label"
-                        : "10001, 10002"
+                        : category.field === "signals"
+                          ? "openspec"
+                          : "10001, 10002"
                     }
                   />
                 </label>
                 <p className="muted small-note">
                   {category.field === "labels"
                     ? "Регистр учитывается: FD_SDD и SDD — разные значения."
-                    : "Компонент хранится по ID, чтобы одинаковые названия в разных проектах не смешивались. Для первого расчёта может понадобиться обновление данных."}
+                    : category.field === "signals"
+                      ? "Укажите ID правила анализа, например openspec. Для расчёта настройте репозитории Bitbucket выше."
+                      : "Компонент хранится по ID, чтобы одинаковые названия в разных проектах не смешивались. Для первого расчёта может понадобиться обновление данных."}
                 </p>
                 {!!usedBy.length && (
                   <p className="muted small-note">
@@ -1373,8 +1413,8 @@ function SourceEditor({
           <div className="info-note">
             <Database size={17} />
             <span>
-              Демо использует синтетические задачи, включая компоненты. JQL
-              сохраняется, но не выполняется.
+              Демо использует синтетические задачи, компоненты и признаки Git.
+              Настройки сохраняются; запросы в Jira и Bitbucket не выполняются.
             </span>
           </div>
         )}
@@ -1513,7 +1553,7 @@ export default function App() {
       let delay = metadataPollDelay(false);
       try {
         const result = await loadMeta(id);
-        delay = metadataPollDelay(result.running);
+        delay = metadataPollDelay(result.running || !!result.git?.running);
       } catch (error) {
         if (!cancelled && (error as Error).name !== "AbortError")
           setError((error as Error).message);
@@ -2076,6 +2116,31 @@ export default function App() {
               <button className="text-button" onClick={() => void syncNow()}>
                 Повторить
               </button>
+            </div>
+          )}
+          {status?.git && (
+            <div className="info-note" role="status">
+              <Database size={17} />
+              <div>
+                Bitbucket · {status.git.repositories} репозиториев ·{" "}
+                {status.git.months} мес.
+                <p>
+                  {status.git.running
+                    ? "Выполняется анализ Git…"
+                    : status.git.pending
+                      ? "Первый анализ Git ещё не завершён."
+                      : `Последний анализ: ${new Date(status.git.lastSuccess!).toLocaleString("ru-RU")}`}
+                </p>
+                {status.git.error && (
+                  <p className="error-text">{status.git.error}</p>
+                )}
+                {status.git.pending && (
+                  <p>
+                    Показатели по признакам Git появятся после успешного анализа
+                    всех выбранных репозиториев.
+                  </p>
+                )}
+              </div>
             </div>
           )}
           {status?.fieldsPending && (

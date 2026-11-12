@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
+import type { GitEvidence } from "../shared/git.ts";
 import {
   defaultDashboard,
   defaultSourceSettings,
@@ -26,7 +27,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS dashboards (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT);
       CREATE TABLE IF NOT EXISTS issues (source TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(source,id));
       CREATE TABLE IF NOT EXISTS sync_state (source TEXT PRIMARY KEY, last_success TEXT, error TEXT);
-      CREATE TABLE IF NOT EXISTS dashboard_cache (dashboard_id TEXT PRIMARY KEY, connection_key TEXT NOT NULL, source TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS dashboard_cache (dashboard_id TEXT PRIMARY KEY, connection_key TEXT NOT NULL, source TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS git_analysis (id TEXT PRIMARY KEY, payload TEXT NOT NULL DEFAULT '[]', last_success TEXT, error TEXT, version TEXT NOT NULL);`);
     if (
       !this.db
         .prepare("PRAGMA table_info(dashboards)")
@@ -202,6 +204,46 @@ export class Store {
         "INSERT INTO sync_state(source,error) VALUES(?,?) ON CONFLICT(source) DO UPDATE SET error=excluded.error",
       )
       .run(source, error);
+  }
+  gitSnapshot(id: string): {
+    evidence: GitEvidence[];
+    lastSuccess: string | null;
+    error: string | null;
+    version: string;
+  } {
+    const row = this.db
+      .prepare("SELECT * FROM git_analysis WHERE id=?")
+      .get(id);
+    return {
+      evidence: row ? JSON.parse(row.payload as string) : [],
+      lastSuccess: (row?.last_success as string) ?? null,
+      error: (row?.error as string) ?? null,
+      version: (row?.version as string) ?? "empty",
+    };
+  }
+  gitSuccess(id: string, evidence: GitEvidence[]) {
+    this.db
+      .prepare(
+        "INSERT INTO git_analysis(id,payload,last_success,error,version) VALUES(?,?,?,NULL,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,last_success=excluded.last_success,error=NULL,version=excluded.version",
+      )
+      .run(
+        id,
+        JSON.stringify(evidence),
+        new Date().toISOString(),
+        randomUUID(),
+      );
+  }
+  gitFailure(id: string, error: string) {
+    this.db
+      .prepare(
+        "INSERT INTO git_analysis(id,error,version) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET error=excluded.error,version=excluded.version",
+      )
+      .run(id, error, randomUUID());
+  }
+  pruneGit(active: Set<string>) {
+    for (const row of this.db.prepare("SELECT id FROM git_analysis").all())
+      if (!active.has(row.id as string))
+        this.db.prepare("DELETE FROM git_analysis WHERE id=?").run(row.id);
   }
   close() {
     this.db.close();

@@ -20,6 +20,14 @@ const schema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   HOST: z.string().default("127.0.0.1"),
   DB_PATH: z.string().default("./data/dashboard.sqlite"),
+  BITBUCKET_URL: z.string().default(""),
+  BITBUCKET_TOKEN: z.string().default(""),
+  BITBUCKET_MIRROR_PATH: z.string().default("./data/git"),
+  BITBUCKET_SYNC_INTERVAL_MINUTES: z.coerce
+    .number()
+    .min(0)
+    .max(10080)
+    .default(15),
   REPORT_TIMEZONE: z.string().default("Europe/Moscow"),
   AI_LABEL: z.string().trim().min(1).default("ai-pdlc"),
   AI_LABELS: z.string().default(""),
@@ -74,6 +82,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     );
   }
   c.JIRA_URL = c.JIRA_URL.replace(/\/+$/, "");
+  c.BITBUCKET_URL = c.BITBUCKET_URL.replace(/\/+$/, "");
+  if (c.BITBUCKET_URL) {
+    const url = new URL(c.BITBUCKET_URL);
+    if (
+      !["https:", "http:"].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      throw new Error("Некорректный BITBUCKET_URL");
+  }
   if (c.DATA_MODE === "jira") {
     const url = new URL(c.JIRA_URL);
     if (

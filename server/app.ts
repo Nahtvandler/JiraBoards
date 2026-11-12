@@ -98,6 +98,7 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     const status = sync.status(dashboard.id);
     if (status.stale || status.fieldsPending || !status.lastSuccess)
       void sync.run(dashboard.id, "restore");
+    else if (status.git?.pending) void sync.gitSync.run(dashboard.id);
   });
   app.post("/api/dashboards", (req, res) => {
     const input = dashboardInputSchema.parse(req.body);
@@ -107,6 +108,7 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     const status = sync.status(dashboard.id);
     if (!status.lastSuccess || status.fieldsPending)
       void sync.run(dashboard.id, "new-dashboard");
+    else if (status.git?.pending) void sync.gitSync.run(dashboard.id);
   });
   app.put("/api/dashboards/:id", (req, res) => {
     const previous = store.dashboard(req.params.id);
@@ -121,6 +123,11 @@ export function createApp(store: Store, config: Config, sync: SyncService) {
     const dashboard = store.saveDashboard(input, req.params.id);
     res.json(dashboard);
     sync.cancelUnused();
+    if (
+      JSON.stringify(previous.source.bitbucket) !==
+      JSON.stringify(dashboard.source.bitbucket)
+    )
+      void sync.gitSync.run(dashboard.id);
     // Category rules use cached fields; an old snapshot may need components.
     if (
       previousQuery !== sync.configuration(dashboard.id).source ||

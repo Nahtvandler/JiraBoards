@@ -1,3 +1,4 @@
+import { categoryFieldName } from "../shared/git.ts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { categorySelectionName } from "../shared/categories.ts";
 import { tableColumnName } from "../shared/table.ts";
@@ -441,6 +442,17 @@ export function renderPdfReport({
                 отсутствие задач в Jira.
               </p>
             )}
+            {status.git && (
+              <p className="notice">
+                Bitbucket: {status.git.repositories} репозиториев, глубина{" "}
+                {status.git.months} мес.{" "}
+                {status.git.pending
+                  ? "Анализ не завершён."
+                  : `Последний анализ: ${timestamp(status.git.lastSuccess!, report.timezone)}.`}{" "}
+                {status.git.running && "Выполняется обновление Git."}{" "}
+                {status.git.error && `Ошибка обновления: ${status.git.error}`}
+              </p>
+            )}
             {status.error && (
               <p className="notice">
                 Последняя попытка обновления завершилась ошибкой. В отчёте
@@ -477,7 +489,9 @@ export function renderPdfReport({
               Категории могут пересекаться. В объединении каждая задача
               учитывается один раз; сумма отдельных категорий может превышать
               общий итог. Для меток используется точное совпадение с учётом
-              регистра, для компонентов — ID.
+              регистра, для компонентов — ID; для признаков Git — ID правила
+              анализа. Признаки отражают актуальные артефакты в выбранных ветках
+              за настроенный период анализа Git.
             </p>
             <p>
               «Заведено» — по дате создания, «Закрыто» — по resolutiondate.
@@ -488,7 +502,7 @@ export function renderPdfReport({
             {dashboard.source.categories.map((category) => (
               <p key={category.id}>
                 <strong>{category.name}</strong> ·{" "}
-                {category.field === "labels" ? "Метки" : "Компоненты (ID)"}:{" "}
+                {categoryFieldName(category.field)}:{" "}
                 {category.values.join(", ")}
               </p>
             ))}

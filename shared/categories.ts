@@ -17,30 +17,38 @@ export function selectedCategories(
   return categories.filter((c) => wanted.has(c.id));
 }
 export function matchesCategory(
-  issue: Pick<Issue, "labels" | "components">,
+  issue: Pick<Issue, "labels" | "components" | "signals">,
   category: Category,
 ): boolean {
   return category.field === "labels"
     ? category.values.some((value) => issue.labels.includes(value))
-    : (issue.components ?? []).some((component) =>
-        category.values.includes(component.id),
-      );
+    : category.field === "signals"
+      ? category.values.some((value) => issue.signals?.includes(value))
+      : (issue.components ?? []).some((component) =>
+          category.values.includes(component.id),
+        );
 }
 export function createCategoryMatcher(
   categories: Category[],
-): (issue: Pick<Issue, "labels" | "components">) => boolean {
+): (issue: Pick<Issue, "labels" | "components" | "signals">) => boolean {
   const labels = new Set(
     categories.filter((c) => c.field === "labels").flatMap((c) => c.values),
   );
   const components = new Set(
     categories.filter((c) => c.field === "components").flatMap((c) => c.values),
   );
+  const signals = new Set(
+    categories.filter((c) => c.field === "signals").flatMap((c) => c.values),
+  );
   return (issue) =>
     issue.labels.some((label) => labels.has(label)) ||
-    (issue.components ?? []).some((component) => components.has(component.id));
+    (issue.components ?? []).some((component) =>
+      components.has(component.id),
+    ) ||
+    (issue.signals ?? []).some((signal) => signals.has(signal));
 }
 export function matchesCategories(
-  issue: Pick<Issue, "labels" | "components">,
+  issue: Pick<Issue, "labels" | "components" | "signals">,
   categories: Category[],
 ): boolean {
   return categories.some((category) => matchesCategory(issue, category));
@@ -53,6 +61,19 @@ export function missingComponentData(
     categories.some((c) => c.field === "components") &&
     issues.some((i) => !Array.isArray(i.components))
   );
+}
+export const signalDataMessage =
+  "Анализ Git ещё не завершён. Настройте репозитории Bitbucket и обновите данные. Отсутствие анализа не означает отсутствие признаков.";
+export function categoryDataMessage(
+  issues: Issue[],
+  categories: Category[],
+): string | undefined {
+  if (missingComponentData(issues, categories)) return componentDataMessage;
+  if (
+    categories.some((c) => c.field === "signals") &&
+    issues.some((i) => !Array.isArray(i.signals))
+  )
+    return signalDataMessage;
 }
 export function categorySelectionName(
   categories: Category[],

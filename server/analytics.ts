@@ -13,8 +13,7 @@ import type {
 import {
   selectedCategories,
   createCategoryMatcher,
-  missingComponentData,
-  componentDataMessage,
+  categoryDataMessage,
   CategorySelectionError,
 } from "../shared/categories.ts";
 import { tableGroups } from "../shared/table.ts";
@@ -118,13 +117,13 @@ export function reportWidget(
   const closed = selected.filter((i) => inPeriod(i.resolved, from, to, zone));
   const created = selected.filter((i) => inPeriod(i.created, from, to, zone));
   const needsCategoryData = !wholeSourceFlow;
-  if (
-    needsCategoryData &&
-    missingComponentData(
-      widget.type === "flow" ? [...closed, ...created] : closed,
-      rules,
-    )
-  )
+  const unavailableReason = needsCategoryData
+    ? categoryDataMessage(
+        widget.type === "flow" ? [...closed, ...created] : closed,
+        rules,
+      )
+    : undefined;
+  if (unavailableReason)
     return {
       id: widget.id,
       counts: { matched: 0, total: closed.length, coverage: null },
@@ -132,7 +131,7 @@ export function reportWidget(
       buckets: [],
       groups: [],
       created: created.length,
-      unavailableReason: componentDataMessage,
+      unavailableReason,
     };
   const groups = [...new Set(closed.map((i) => i[widget.groupBy]))].map(
     (name) => ({
@@ -201,21 +200,20 @@ export function drillIssues(
   );
   const matchesRule = createCategoryMatcher(rules);
   const candidates = filtered(issues, filters, widget);
-  if (
-    drill.matchedOnly &&
-    missingComponentData(
-      candidates.filter((i) =>
-        inPeriod(
-          drill.kind === "created" ? i.created : i.resolved,
-          from,
-          to,
-          zone,
+  const unavailableReason = drill.matchedOnly
+    ? categoryDataMessage(
+        candidates.filter((i) =>
+          inPeriod(
+            drill.kind === "created" ? i.created : i.resolved,
+            from,
+            to,
+            zone,
+          ),
         ),
-      ),
-      rules,
-    )
-  )
-    throw new CategorySelectionError(componentDataMessage);
+        rules,
+      )
+    : undefined;
+  if (unavailableReason) throw new CategorySelectionError(unavailableReason);
   return candidates
     .filter((i) => {
       const timestamp = drill.kind === "created" ? i.created : i.resolved;
