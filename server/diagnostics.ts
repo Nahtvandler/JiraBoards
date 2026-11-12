@@ -87,6 +87,28 @@ export function jiraLogger(
   );
 }
 
+export function bitbucketLogger(
+  config: Config,
+  context: Fields = {},
+  sink?: LogSink,
+) {
+  const basic = Buffer.from(
+    `${config.JIRA_EMAIL}:${config.JIRA_TOKEN}`,
+  ).toString("base64");
+  return createLogger(
+    config.LOG_LEVEL,
+    [
+      config.BITBUCKET_TOKEN,
+      encodeURIComponent(config.BITBUCKET_TOKEN),
+      config.JIRA_TOKEN,
+      config.JIRA_EMAIL,
+      basic,
+    ],
+    context,
+    sink,
+  );
+}
+
 // Select diagnostic fields, rather than dumping request objects or raw stacks.
 export function errorDetails(error: unknown): Fields[] {
   const details: Fields[] = [],

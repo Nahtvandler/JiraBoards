@@ -12,3 +12,4 @@ import "./dashboard-lifecycle.test.ts";
 import "./pdf-report.test.ts";
 import "./table-options.test.ts";
 import "./git.test.ts";
+import "./git-diagnostics.test.ts";

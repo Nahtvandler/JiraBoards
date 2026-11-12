@@ -1,5 +1,17 @@
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+  bitbucketLogger,
+  type DiagnosticLogger,
+  type LogSink,
+} from "./diagnostics.ts";
+import {
+  gitErrorDetails,
+  gitFailure,
+  gitStageName,
+  type GitStage,
+} from "./git-diagnostics.ts";
 import type {
   BitbucketSettings,
   GitEvidence,
@@ -36,6 +48,7 @@ export class GitSyncService {
     private store: Store,
     private config: Config,
     private loader?: GitLoader,
+    private logSink?: LogSink,
   ) {}
   private jobs(settings?: BitbucketSettings): Job[] {
     if (this.config.DATA_MODE === "demo") return [];
@@ -117,8 +130,16 @@ export class GitSyncService {
       };
     });
   }
-  private async load(job: Job, signal: AbortSignal): Promise<GitEvidence[]> {
-    if (this.loader) return this.loader(job.repository, job.months, signal);
+  private async load(
+    job: Job,
+    signal: AbortSignal,
+    log: DiagnosticLogger,
+    progress: { stage: GitStage },
+  ): Promise<GitEvidence[]> {
+    if (this.loader) {
+      progress.stage = "analysis";
+      return this.loader(job.repository, job.months, signal);
+    }
     if (!this.config.BITBUCKET_URL || !this.config.BITBUCKET_TOKEN)
       throw new Error("Задайте BITBUCKET_URL и BITBUCKET_TOKEN на сервере.");
     const url = `${this.config.BITBUCKET_URL}/scm/${encodeURIComponent(job.repository.project)}/${encodeURIComponent(job.repository.slug)}.git`;
@@ -132,8 +153,17 @@ export class GitSyncService {
       .catch(() => {})
       .then(async () => {
         signal.throwIfAborted();
+        progress.stage = "mirror";
+        log.debug("bitbucket.mirror.preparing", { directory });
         await mkdir(directory, { recursive: true });
-        await git(directory, ["init", "--bare", directory], signal);
+        progress.stage = "init";
+        await git(
+          directory,
+          ["init", "--bare", directory],
+          signal,
+          process.env,
+          log,
+        );
         // Credentials stay in the child environment and are scoped to this origin.
         const env = {
           ...process.env,
@@ -149,6 +179,8 @@ export class GitSyncService {
         };
         // Explicit heads keep PR refs and tags out; no checkout or Git LFS download.
         if ((this.fetchedAt.get(directory) ?? 0) < requestedAt) {
+          progress.stage = "fetch";
+          log.info("bitbucket.fetch.started", { url });
           await git(
             directory,
             [
@@ -161,10 +193,24 @@ export class GitSyncService {
             ],
             signal,
             env,
+            log,
           );
           this.fetchedAt.set(directory, Date.now());
+          log.info("bitbucket.fetch.completed");
         }
-        return analyzeRepository(directory, job.repository, job.months, signal);
+        progress.stage = "analysis";
+        log.info("bitbucket.analysis.started", {
+          months: job.months,
+          baseBranch: job.repository.baseBranch,
+        });
+        return analyzeRepository(
+          directory,
+          job.repository,
+          job.months,
+          signal,
+          undefined,
+          log,
+        );
       });
     this.mirrors.set(directory, operation);
     try {
@@ -189,20 +235,67 @@ export class GitSyncService {
     const operation = this.lanes[lane]
       .catch(() => {})
       .then(async () => {
+        const started = Date.now(),
+          syncId = randomUUID();
+        const progress: { stage: GitStage } = { stage: "configuration" };
+        const log = bitbucketLogger(
+          this.config,
+          {
+            syncId,
+            repository: `${job.repository.project}/${job.repository.slug}`,
+            analysisId: job.id.slice(0, 12),
+          },
+          this.logSink,
+        );
+        log.info("bitbucket.sync.started", {
+          months: job.months,
+          baseBranch: job.repository.baseBranch,
+          platform: process.platform,
+          proxyConfigured: Boolean(
+            process.env.HTTPS_PROXY ||
+            process.env.HTTP_PROXY ||
+            process.env.https_proxy ||
+            process.env.http_proxy,
+          ),
+          gitCaConfigured: Boolean(
+            process.env.GIT_SSL_CAINFO || process.env.SSL_CERT_FILE,
+          ),
+        });
         try {
           controller.signal.throwIfAborted();
-          const evidence = await this.load(job, controller.signal);
+          const evidence = await this.load(
+            job,
+            controller.signal,
+            log,
+            progress,
+          );
           controller.signal.throwIfAborted();
+          progress.stage = "save";
           if (this.wanted().has(job.id))
             this.store.gitSuccess(job.id, evidence);
+          log.info("bitbucket.sync.completed", {
+            evidence: evidence.length,
+            elapsedMs: Date.now() - started,
+          });
         } catch (error) {
-          if (controller.signal.aborted) return;
-          // Never persist stderr/argv: HTTP diagnostics can contain credentials.
-          const message =
-            error instanceof Error &&
-            /^(Задайте BITBUCKET_|Не найдена базовая ветка)/.test(error.message)
-              ? error.message
-              : "Не удалось обновить или проанализировать Git. Проверьте доступ, токен, базовую ветку и наличие Git на сервере. Последний успешный результат сохранён.";
+          if (controller.signal.aborted) {
+            log.info("bitbucket.sync.cancelled", {
+              stage: progress.stage,
+              elapsedMs: Date.now() - started,
+            });
+            return;
+          }
+          const failure = gitFailure(error, progress.stage);
+          log.error("bitbucket.sync.failed", {
+            stage: progress.stage,
+            reasonCode: failure.code,
+            elapsedMs: Date.now() - started,
+            ...gitErrorDetails(error),
+          });
+          const lastSuccess = this.store.gitSnapshot(job.id).lastSuccess;
+          const message = log.redact(
+            `${failure.message} [${failure.code}; ${gitStageName[progress.stage]}]. Диагностика: ${syncId}.${lastSuccess ? " Последний успешный результат сохранён." : " Успешного анализа ещё не было."}`,
+          );
           if (this.wanted().has(job.id)) this.store.gitFailure(job.id, message);
         }
       })
@@ -241,6 +334,13 @@ export class GitSyncService {
   }
   start() {
     this.stopped = false;
+    bitbucketLogger(this.config, {}, this.logSink).info(
+      "bitbucket.scheduler_started",
+      {
+        intervalMinutes: this.config.BITBUCKET_SYNC_INTERVAL_MINUTES,
+        repositories: this.wanted().size,
+      },
+    );
     void this.runAll();
     if (this.config.BITBUCKET_SYNC_INTERVAL_MINUTES > 0)
       this.timer = setInterval(

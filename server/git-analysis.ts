@@ -3,6 +3,8 @@ import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { DateTime } from "luxon";
 import type { GitEvidence, GitRepository, GitRule } from "../shared/git.ts";
+import type { DiagnosticLogger } from "./diagnostics.ts";
+import { GitCommandError } from "./git-diagnostics.ts";
 
 const execute = promisify(execFile);
 export const fingerprint = (value: unknown) =>
@@ -14,8 +16,11 @@ export async function git(
   args: string[],
   signal?: AbortSignal,
   env: NodeJS.ProcessEnv = process.env,
+  log?: DiagnosticLogger,
 ) {
   signal?.throwIfAborted();
+  const started = Date.now();
+  log?.debug("bitbucket.git.started", { command: args[0] });
   const result = await execute(
     "git",
     [
@@ -34,7 +39,13 @@ export async function git(
       maxBuffer: 64 * 1024 * 1024,
       encoding: "utf8",
     },
-  );
+  ).catch((error) => {
+    throw new GitCommandError(args[0], error);
+  });
+  log?.debug("bitbucket.git.completed", {
+    command: args[0],
+    elapsedMs: Date.now() - started,
+  });
   return result.stdout;
 }
 export function glob(pattern: string, value: string): boolean {
@@ -112,8 +123,10 @@ export async function analyzeRepository(
   months: number,
   signal?: AbortSignal,
   now = new Date(),
+  log?: DiagnosticLogger,
 ): Promise<GitEvidence[]> {
-  const run = (args: string[]) => git(directory, args, signal);
+  const run = (args: string[]) =>
+    git(directory, args, signal, process.env, log);
   const refs = (
     await run(["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"])
   )
