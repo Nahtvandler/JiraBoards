@@ -27,6 +27,8 @@ export async function git(
       "-c",
       "core.hooksPath=/dev/null",
       "-c",
+      "core.longpaths=true",
+      "-c",
       "diff.external=",
       "--git-dir",
       directory,
@@ -174,22 +176,69 @@ export async function analyzeRepository(
     objectCache.set(revision, oid);
     return oid;
   };
-  // A small checkpoint per live named branch preserves its fork when main
-  // advances or fast-forwards over it. No per-commit processing history is kept.
-  const checkpointPrefix = `refs/jiraboards/bases/${fingerprint(repository.baseBranch)}/`;
-  const activeCheckpoints = new Set(
-    refs
-      .filter((b) => b !== repository.baseBranch && issueKeys(b).length)
-      .map((b) => checkpointPrefix + fingerprint(b)),
+  // Keep branch checkpoints in the single local config file. Loose refs would
+  // add two SHA-256 path segments plus .lock and exceed Windows path limits.
+  const checkpointSection = `jiraboards-${fingerprint(repository.baseBranch)}`;
+  const checkpointKey = (branch: string) =>
+    `${checkpointSection}.base-${fingerprint(branch)}`;
+  const absentIsEmpty = (error: unknown) => {
+    signal?.throwIfAborted();
+    if (error instanceof GitCommandError && error.code === 1) return "";
+    throw error;
+  };
+  const checkpoints = new Map(
+    (
+      await run([
+        "config",
+        "--local",
+        "--get-regexp",
+        `^${checkpointSection}\\.base-`,
+      ]).catch(absentIsEmpty)
+    )
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const separator = line.indexOf(" ");
+        return [line.slice(0, separator), line.slice(separator + 1)] as const;
+      }),
   );
-  for (const checkpoint of (
-    await run(["for-each-ref", "--format=%(refname)", checkpointPrefix])
+  const liveBranches = refs.filter(
+    (b) => b !== repository.baseBranch && issueKeys(b).length,
+  );
+  const activeCheckpoints = new Set(liveBranches.map(checkpointKey));
+  for (const key of checkpoints.keys()) {
+    if (!activeCheckpoints.has(key)) {
+      await run(["config", "--local", "--unset-all", key]);
+      checkpoints.delete(key);
+    }
+  }
+  // Upgrade old mirrors in place, preserving fork points even after a merge.
+  // The config write must finish before removing its previous ref.
+  const legacyPrefix = `refs/jiraboards/bases/${fingerprint(repository.baseBranch)}/`;
+  const legacyKeys = new Map(
+    liveBranches.map((branch) => [
+      legacyPrefix + fingerprint(branch),
+      checkpointKey(branch),
+    ]),
+  );
+  for (const line of (
+    await run([
+      "for-each-ref",
+      "--format=%(refname) %(objectname)",
+      legacyPrefix,
+    ])
   )
     .trim()
     .split("\n")
     .filter(Boolean)) {
-    if (!activeCheckpoints.has(checkpoint))
-      await run(["update-ref", "-d", checkpoint]);
+    const [ref, oid] = line.split(" ");
+    const key = legacyKeys.get(ref);
+    if (key && !checkpoints.has(key)) {
+      await run(["config", "--local", key, oid]);
+      checkpoints.set(key, oid);
+    }
+    await run(["update-ref", "-d", ref]);
   }
   for (const branch of branches) {
     signal?.throwIfAborted();
@@ -197,8 +246,12 @@ export async function analyzeRepository(
       branchKeys = issueKeys(branch);
     let branchRange: string | null = null;
     if (branch !== repository.baseBranch && branchKeys.length) {
-      const checkpoint = checkpointPrefix + fingerprint(branch);
-      let base = await object(checkpoint);
+      const checkpoint = checkpointKey(branch);
+      const saved = checkpoints.get(checkpoint);
+      let base =
+        saved && /^[a-f0-9]{40,64}$/.test(saved)
+          ? await object(`${saved}^{commit}`)
+          : null;
       const ancestor = base
         ? await run(["merge-base", "--is-ancestor", base, ref])
             .then(() => true)
@@ -231,7 +284,8 @@ export async function analyzeRepository(
             .filter(Boolean);
           if (topic.length) base = (await object(`${topic[0]}^`)) ?? base;
         }
-        await run(["update-ref", checkpoint, base]);
+        await run(["config", "--local", checkpoint, base]);
+        checkpoints.set(checkpoint, base);
       }
       branchRange = `${base}..${ref}`;
     }

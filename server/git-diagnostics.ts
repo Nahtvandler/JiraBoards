@@ -72,6 +72,17 @@ export function gitFailure(
         "Не найден исполняемый файл Git. Установите Git 2.40+ и проверьте PATH процесса Node.js.",
     };
   if (
+    code === "ENAMETOOLONG" ||
+    /file\s?name (?:or extension )?(?:is )?too long|path (?:is )?too long|имя файла.*слишком.*длин|имя файла.*большую длину/i.test(
+      text,
+    )
+  )
+    return {
+      code: "PATH_TOO_LONG",
+      message:
+        "Слишком длинный путь к Git-зеркалу или его файлам. Обновите приложение и задайте короткий абсолютный BITBUCKET_MIRROR_PATH, например C:\\jb-git на Windows, затем перезапустите сервер.",
+    };
+  if (
     code === "EACCES" ||
     code === "EPERM" ||
     /permission denied|access is denied|insufficient permission|could not create|cannot mkdir/i.test(

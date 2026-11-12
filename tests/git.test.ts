@@ -4,10 +4,21 @@ import { execFile, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { GitSyncService } from "../server/git-sync.ts";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+  readFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { analyzeRepository, glob, issueKeys } from "../server/git-analysis.ts";
+import {
+  analyzeRepository,
+  fingerprint,
+  glob,
+  issueKeys,
+} from "../server/git-analysis.ts";
 import {
   bitbucketSettingsSchema,
   gitRepositorySchema,
@@ -610,6 +621,114 @@ test("reverting an archive-only rename restores the original absence of a task s
     assert.equal((await f.analyze()).length, 1);
     f.run("revert", "--no-edit", "HEAD");
     assert.equal((await f.analyze()).length, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test("long mirror paths use config.lock instead of hash-nested ref locks", async () => {
+  const f = fixture(),
+    root = mkdtempSync(join(tmpdir(), "jira-long-path-"));
+  try {
+    f.run("switch", "-c", "feature/APP-1");
+    f.write("openspec/changes/own/tasks.md", "Own task\n");
+    f.commit("Add task");
+    const mirrorName = fingerprint("test-remote") + ".git";
+    const directory = join(
+      root,
+      "p".repeat(Math.max(1, 180 - root.length - mirrorName.length - 2)),
+      mirrorName,
+    );
+    mkdirSync(dirname(directory), { recursive: true });
+    execFileSync(
+      "git",
+      ["-c", "core.longpaths=true", "clone", "--bare", f.path, directory],
+      { stdio: "pipe" },
+    );
+    const run = (...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "core.longpaths=true", "--git-dir", directory, ...args],
+        { encoding: "utf8", stdio: "pipe" },
+      ).trim();
+    const oldLock = join(
+      directory,
+      "refs/jiraboards/bases",
+      fingerprint("main"),
+      fingerprint("feature/APP-1") + ".lock",
+    );
+    assert.ok(
+      oldLock.length > 260,
+      "regression must exceed the Windows legacy path limit",
+    );
+    assert.ok(join(directory, "config.lock").length < 260);
+    const evidence = await analyzeRepository(
+      directory,
+      repository,
+      3,
+      undefined,
+      now,
+    );
+    assert.deepEqual(
+      evidence.map((e) => e.issueKey),
+      ["APP-1"],
+    );
+    assert.equal(
+      run("for-each-ref", "--format=%(refname)", "refs/jiraboards/"),
+      "",
+    );
+    const key = `jiraboards-${fingerprint("main")}.base-${fingerprint("feature/APP-1")}`;
+    assert.match(run("config", "--local", "--get", key), /^[a-f0-9]{40}$/);
+    assert.ok(
+      readFileSync(join(directory, "config"), "utf8").includes(
+        "base-" + fingerprint("feature/APP-1"),
+      ),
+    );
+    assert.deepEqual(
+      (await analyzeRepository(directory, repository, 3, undefined, now)).map(
+        (e) => e.issueKey,
+      ),
+      ["APP-1"],
+    );
+  } finally {
+    f.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("legacy branch refs migrate to local config without losing a merged task link and stale checkpoints are pruned", async () => {
+  const f = fixture();
+  try {
+    const fork = f.run("rev-parse", "HEAD");
+    const branch = "feature/APP-1";
+    f.run("switch", "-c", branch);
+    f.write("openspec/changes/own/tasks.md", "Own task\n");
+    f.commit("Add task without a key");
+    const legacy = `refs/jiraboards/bases/${fingerprint("main")}/${fingerprint(branch)}`;
+    f.run("update-ref", legacy, fork);
+    // Another dashboard can use a different base branch in the same mirror.
+    const other = `jiraboards-${fingerprint("release")}.base-${fingerprint(branch)}`;
+    f.run("config", "--local", other, fork);
+    f.run("switch", "main");
+    f.run("merge", "--ff-only", branch);
+    assert.deepEqual(
+      (await f.analyze()).map((e) => e.issueKey),
+      ["APP-1"],
+    );
+    assert.equal(
+      f.run("for-each-ref", "--format=%(refname)", "refs/jiraboards/"),
+      "",
+    );
+    const key = `jiraboards-${fingerprint("main")}.base-${fingerprint(branch)}`;
+    assert.equal(f.run("config", "--local", "--get", key), fork);
+    assert.equal(f.run("config", "--local", "--get", other), fork);
+    f.run("branch", "-D", branch);
+    assert.equal((await f.analyze()).length, 0);
+    assert.throws(
+      () => f.run("config", "--local", "--get", key),
+      (error: unknown) => (error as { status: number }).status === 1,
+    );
+    assert.equal(f.run("config", "--local", "--get", other), fork);
   } finally {
     f.close();
   }

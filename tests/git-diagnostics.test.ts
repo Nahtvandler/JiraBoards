@@ -35,6 +35,17 @@ test("Git failures distinguish executable, TLS, auth, permissions, DNS, redirect
     [commandError("", "ENOENT"), "GIT_NOT_FOUND"],
     [
       commandError(
+        "cannot lock ref: Unable to create 'C:/long/path/ref.lock': Filename too long",
+      ),
+      "PATH_TOO_LONG",
+    ],
+    [
+      Object.assign(new Error("mkdir failed"), { code: "ENAMETOOLONG" }),
+      "PATH_TOO_LONG",
+    ],
+    [commandError("The filename or extension is too long"), "PATH_TOO_LONG"],
+    [
+      commandError(
         "SSL certificate problem: unable to get local issuer certificate",
       ),
       "TLS",
