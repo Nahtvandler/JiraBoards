@@ -34,6 +34,13 @@ test("Git failures distinguish executable, TLS, auth, permissions, DNS, redirect
   const cases: [unknown, string][] = [
     [commandError("", "ENOENT"), "GIT_NOT_FOUND"],
     [
+      new GitCommandError("rev-list", {
+        code: 129,
+        stderr: "usage: git rev-list [<options>] <commit>... [--] [<path>...]",
+      }),
+      "GIT_ARGUMENTS",
+    ],
+    [
       commandError(
         "cannot lock ref: Unable to create 'C:/long/path/ref.lock': Filename too long",
       ),
@@ -108,13 +115,23 @@ test("Bitbucket diagnostics redact all credentials and exclude command stdout an
     { syncId: "test-id" },
     (level, event, fields) => records.push({ level, event, fields }),
   );
-  const error = new GitCommandError("fetch", {
-    code: 128,
-    message: "Command failed with private-command-output",
-    stdout: "private-source-file",
-    cmd: "git private-command-arguments",
-    stderr: `fatal: HTTP 401; Bearer ${c.BITBUCKET_TOKEN}; ${encodeURIComponent(c.BITBUCKET_TOKEN)}; ${c.JIRA_TOKEN}; https://proxy-user:proxy-pass@proxy.example; https://example/?access_token=query-secret`,
-  });
+  const error = new GitCommandError(
+    "fetch",
+    {
+      code: 128,
+      message: "Command failed with private-command-output",
+      stdout: "private-source-file",
+      cmd: "git private-command-arguments",
+      stderr: `fatal: HTTP 401; Bearer ${c.BITBUCKET_TOKEN}; ${encodeURIComponent(c.BITBUCKET_TOKEN)}; ${c.JIRA_TOKEN}; https://proxy-user:proxy-pass@proxy.example; https://example/?access_token=query-secret`,
+    },
+    [
+      "--first-parent",
+      "--format=private-format-value",
+      "refs/heads/private-ref",
+      "https://private-host/scm/private-path",
+      "private-positional-value",
+    ],
+  );
   logger.error("bitbucket.sync.failed", gitErrorDetails(error));
   const output = JSON.stringify(records);
   for (const secret of [
@@ -127,11 +144,18 @@ test("Bitbucket diagnostics redact all credentials and exclude command stdout an
     "proxy-user",
     "proxy-pass",
     "query-secret",
+    "private-format-value",
+    "private-ref",
+    "private-host",
+    "private-path",
+    "private-positional-value",
   ])
     assert.ok(!output.includes(secret), secret);
   assert.match(output, /401/);
   assert.match(output, /redacted/);
   assert.match(output, /stderr/);
+  assert.match(output, /--first-parent/);
+  assert.match(output, /--format/);
 });
 
 test("Git command failure preserves ENOENT and debug command lifecycle without recording stdout", async () => {

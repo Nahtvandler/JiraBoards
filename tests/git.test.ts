@@ -733,3 +733,51 @@ test("legacy branch refs migrate to local config without losing a merged task li
     f.close();
   }
 });
+
+test("first scan of an already merged branch recovers its own task commits", async () => {
+  const f = fixture();
+  try {
+    f.write("openspec/specs/upstream/spec.md", "An upstream requirement\n");
+    f.commit("APP-2 upstream spec");
+    f.run("switch", "-c", "feature/APP-1");
+    f.write("openspec/changes/own/tasks.md", "Own requirement\n");
+    f.commit("Task work without a key");
+    f.run("switch", "main");
+    f.run("merge", "--no-ff", "-m", "Merge topic", "feature/APP-1");
+    // No previous scan or saved checkpoint: exercise first-parent exclusion.
+    const evidence = await f.analyze();
+    assert.deepEqual(
+      new Set(evidence.map((e) => e.issueKey)),
+      new Set(["APP-1", "APP-2"]),
+    );
+    assert.equal(
+      evidence.find((e) => e.issueKey === "APP-1")!.path,
+      "openspec/changes/own/tasks.md",
+    );
+    assert.equal(
+      evidence.find((e) => e.issueKey === "APP-1")!.linkedBy,
+      "branch",
+    );
+    assert.deepEqual((await f.analyze()).map((e) => e.issueKey).sort(), [
+      "APP-1",
+      "APP-2",
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test("first scan of a named branch at the base tip does not inherit other tasks", async () => {
+  const f = fixture();
+  try {
+    f.write("openspec/specs/upstream/spec.md", "An upstream requirement\n");
+    f.commit("APP-2 upstream spec");
+    f.run("branch", "feature/APP-1");
+    assert.deepEqual(
+      (await f.analyze()).map((e) => e.issueKey),
+      ["APP-2"],
+    );
+  } finally {
+    f.close();
+  }
+});

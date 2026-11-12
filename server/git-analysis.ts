@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { DateTime } from "luxon";
 import type { GitEvidence, GitRepository, GitRule } from "../shared/git.ts";
 import type { DiagnosticLogger } from "./diagnostics.ts";
-import { GitCommandError } from "./git-diagnostics.ts";
+import { GitCommandError, gitOptionNames } from "./git-diagnostics.ts";
 
 const execute = promisify(execFile);
 export const fingerprint = (value: unknown) =>
@@ -20,7 +20,8 @@ export async function git(
 ) {
   signal?.throwIfAborted();
   const started = Date.now();
-  log?.debug("bitbucket.git.started", { command: args[0] });
+  const options = gitOptionNames(args.slice(1));
+  log?.debug("bitbucket.git.started", { command: args[0], options });
   const result = await execute(
     "git",
     [
@@ -42,10 +43,11 @@ export async function git(
       encoding: "utf8",
     },
   ).catch((error) => {
-    throw new GitCommandError(args[0], error);
+    throw new GitCommandError(args[0], error, args.slice(1));
   });
   log?.debug("bitbucket.git.completed", {
     command: args[0],
+    options,
     elapsedMs: Date.now() - started,
   });
   return result.stdout;
@@ -267,15 +269,17 @@ export async function analyzeRepository(
         ).trim();
         if (base === (await object(ref))) {
           // A regular merge can still reveal topic commits off main's first parent.
+          // Seed the exclusion before the topic tip: when that tip is already
+          // reachable from base, the opposite order can produce an empty walk.
           const topic = (
             await run([
               "rev-list",
               "--reverse",
               "--first-parent",
               "--no-merges",
-              "--exclude-first-parent",
-              ref,
+              "--exclude-first-parent-only",
               `^refs/heads/${repository.baseBranch}`,
+              ref,
               "--",
             ])
           )

@@ -11,6 +11,14 @@ export const gitStageName: Record<GitStage, string> = {
   save: "сохранение результата",
 };
 
+// Report switch names only; never refs, file paths, URLs or option values.
+export function gitOptionNames(args: string[]): string[] {
+  return args
+    .map((arg) => arg.split("=", 1)[0])
+    .filter((arg) => /^(?:--[a-z][a-z0-9-]*|-[a-z])$/i.test(arg))
+    .slice(0, 30);
+}
+
 // execFile.message can contain the command and its stdout (including file contents).
 // Keep only process metadata and stderr, and redact it at the logging boundary.
 export class GitCommandError extends Error {
@@ -18,12 +26,15 @@ export class GitCommandError extends Error {
   readonly stderr: string;
   readonly killed: boolean;
   readonly processSignal?: string;
+  readonly options: string[];
   constructor(
     readonly command: string,
     error: unknown,
+    args: string[] = [],
   ) {
     super(`Git ${command} failed`);
     this.name = "GitCommandError";
+    this.options = gitOptionNames(args);
     const e = (error && typeof error === "object" ? error : {}) as Record<
       string,
       unknown
@@ -43,6 +54,7 @@ export function gitErrorDetails(error: unknown): Record<string, unknown> {
     return {
       name: error.name,
       command: error.command,
+      options: error.options,
       code: error.code,
       signal: error.processSignal,
       killed: error.killed,
@@ -58,6 +70,12 @@ export function gitFailure(
   const e = error instanceof Error ? error : new Error("Unknown error");
   const code = (e as Error & { code?: unknown }).code;
   const text = error instanceof GitCommandError ? error.stderr : e.message;
+  if (code === 129 && /^usage:\s+git\b/im.test(text))
+    return {
+      code: "GIT_ARGUMENTS",
+      message:
+        "Git отклонил параметры команды. Обновите приложение; имя команды и параметры без значений записаны в серверном логе bitbucket.sync.failed.",
+    };
   if (/^Задайте BITBUCKET_/.test(text))
     return { code: "CONFIGURATION", message: text };
   if (/^Не найдена базовая ветка/.test(text))
