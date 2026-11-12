@@ -114,7 +114,12 @@ export class SyncService {
       config = this.configuration(dashboard.id);
     if (this.stopped) return this.status(dashboard.id);
     this.cancelUnused();
-    const gitPending = this.gitSync.run(dashboard.id);
+    // Git owns its startup and interval scheduler; do not enqueue a second scan
+    // from every Jira group after the previous Git job has already completed.
+    const gitPending =
+      trigger === "startup" || trigger === "interval"
+        ? Promise.resolve()
+        : this.gitSync.run(dashboard.id);
     if (this.controllers.get(config.source)?.signal.aborted) {
       await this.pending.get(config.source);
       if (!this.store.dashboard(dashboard.id))

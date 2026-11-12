@@ -43,7 +43,12 @@ export class GitCommandError extends Error {
       typeof e.code === "string" || typeof e.code === "number"
         ? e.code
         : undefined;
-    this.stderr = typeof e.stderr === "string" ? e.stderr : "";
+    this.stderr =
+      typeof e.stderr === "string"
+        ? e.stderr
+        : Buffer.isBuffer(e.stderr)
+          ? e.stderr.toString("utf8")
+          : "";
     this.killed = e.killed === true;
     this.processSignal = typeof e.signal === "string" ? e.signal : undefined;
   }

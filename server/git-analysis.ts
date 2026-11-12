@@ -5,24 +5,27 @@ import { DateTime } from "luxon";
 import type { GitEvidence, GitRepository, GitRule } from "../shared/git.ts";
 import type { DiagnosticLogger } from "./diagnostics.ts";
 import { GitCommandError, gitOptionNames } from "./git-diagnostics.ts";
+import { readGitObjectInfo, readGitBlobs } from "./git-objects.ts";
+import { loadCheckpoints } from "./git-checkpoints.ts";
 
 const execute = promisify(execFile);
 export const fingerprint = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 // These versions invalidate saved results when detection semantics change.
 export const ANALYZER_VERSION = 1;
-export async function git(
+export async function gitBytes(
   directory: string,
   args: string[],
   signal?: AbortSignal,
   env: NodeJS.ProcessEnv = process.env,
   log?: DiagnosticLogger,
+  input?: string,
 ) {
   signal?.throwIfAborted();
   const started = Date.now();
   const options = gitOptionNames(args.slice(1));
   log?.debug("bitbucket.git.started", { command: args[0], options });
-  const result = await execute(
+  const operation = execute(
     "git",
     [
       "-c",
@@ -40,9 +43,12 @@ export async function git(
       env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
       timeout: 300000,
       maxBuffer: 64 * 1024 * 1024,
-      encoding: "utf8",
+      encoding: "buffer",
     },
-  ).catch((error) => {
+  );
+  operation.child.stdin?.on("error", () => {});
+  operation.child.stdin?.end(input);
+  const result = await operation.catch((error) => {
     throw new GitCommandError(args[0], error, args.slice(1));
   });
   log?.debug("bitbucket.git.completed", {
@@ -51,6 +57,18 @@ export async function git(
     elapsedMs: Date.now() - started,
   });
   return result.stdout;
+}
+export async function git(
+  directory: string,
+  args: string[],
+  signal?: AbortSignal,
+  env: NodeJS.ProcessEnv = process.env,
+  log?: DiagnosticLogger,
+  input?: string,
+) {
+  return (await gitBytes(directory, args, signal, env, log, input)).toString(
+    "utf8",
+  );
 }
 export function glob(pattern: string, value: string): boolean {
   let expression = "^";
@@ -66,7 +84,7 @@ export function glob(pattern: string, value: string): boolean {
     else if (c === "?") expression += "[^/]";
     else expression += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
-  return new RegExp(expression + "$", "u").test(value);
+  return new RegExp(expression + "$", "su").test(value);
 }
 export function issueKeys(text: string): string[] {
   return [
@@ -115,11 +133,12 @@ function commits(output: string): Commit[] {
 }
 type Candidate = {
   evidence: GitEvidence;
-  baseline: string | null;
+  baselineQuery: string | null;
   baselinePath: string;
   path: string;
   rule: GitRule;
 };
+type Plan = Candidate & { currentQuery: string };
 
 export async function analyzeRepository(
   directory: string,
@@ -129,24 +148,63 @@ export async function analyzeRepository(
   now = new Date(),
   log?: DiagnosticLogger,
 ): Promise<GitEvidence[]> {
-  const run = (args: string[]) =>
-    git(directory, args, signal, process.env, log);
-  const refs = (
-    await run(["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"])
-  )
-    .trim()
-    .split("\n")
-    .filter(Boolean);
-  if (!refs.includes(repository.baseBranch))
+  const started = Date.now();
+  let commandCount = 0;
+  const run = (args: string[], input?: string) => {
+    commandCount++;
+    return git(directory, args, signal, process.env, log, input);
+  };
+  const binary = (args: string[], input?: string) => {
+    commandCount++;
+    return gitBytes(directory, args, signal, process.env, log, input);
+  };
+  const heads = new Map(
+    (
+      await run([
+        "for-each-ref",
+        "--format=%(refname:strip=2)%00%(objectname)",
+        "refs/heads/",
+      ])
+    )
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [name, oid] = line.split("\0");
+        return [name, oid] as const;
+      }),
+  );
+  const baseHead = heads.get(repository.baseBranch);
+  if (!baseHead)
     throw new Error(`Не найдена базовая ветка ${repository.baseBranch}`);
-  const branches = refs.filter((ref) =>
+  const branches = [...heads.keys()].filter((ref) =>
     repository.branches.some((p) => glob(p, ref)),
   );
+  const progress = (phase: string, fields: Record<string, unknown> = {}) =>
+    log?.info("bitbucket.analysis.progress", {
+      phase,
+      branchesTotal: branches.length,
+      ...fields,
+    });
+  const finish = (
+    evidence: GitEvidence[],
+    matchingCommits: number,
+    objectQueries = 0,
+  ) => {
+    log?.info("bitbucket.analysis.completed", {
+      branches: branches.length,
+      matchingCommits,
+      objectQueries,
+      gitCommands: commandCount,
+      elapsedMs: Date.now() - started,
+    });
+    return evidence;
+  };
+  if (!branches.length) return finish([], 0);
   const since = DateTime.fromJSDate(now, { zone: "utc" })
     .minus({ months })
     .toISO()!;
   const version = fingerprint([ANALYZER_VERSION, repository.rules]);
-  // Ask Git for relevant directories; avoid materializing every code diff.
   const roots = repository.rules
     .flatMap((rule) => rule.include)
     .map((pattern) => {
@@ -158,160 +216,14 @@ export async function analyzeRepository(
   const pathspecs = roots.some((root) => !root)
     ? []
     : [...new Set(roots)].map((root) => `:(literal)${root}`);
-  const evidence = new Map<string, GitEvidence>();
-  const objectCache = new Map<string, string | null>();
-  const object = async (revision: string): Promise<string | null> => {
-    if (objectCache.has(revision)) return objectCache.get(revision)!;
-    // --verify with --end-of-options keeps refs/paths out of the option parser.
-    const out = await run([
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      "--end-of-options",
-      revision,
-    ]).catch((e) => {
-      signal?.throwIfAborted();
-      if (e.code === 1) return "";
-      throw e;
-    });
-    const oid = out.trim() || null;
-    objectCache.set(revision, oid);
-    return oid;
-  };
-  // Keep branch checkpoints in the single local config file. Loose refs would
-  // add two SHA-256 path segments plus .lock and exceed Windows path limits.
-  const checkpointSection = `jiraboards-${fingerprint(repository.baseBranch)}`;
-  const checkpointKey = (branch: string) =>
-    `${checkpointSection}.base-${fingerprint(branch)}`;
-  const absentIsEmpty = (error: unknown) => {
-    signal?.throwIfAborted();
-    if (error instanceof GitCommandError && error.code === 1) return "";
-    throw error;
-  };
-  const checkpoints = new Map(
-    (
-      await run([
-        "config",
-        "--local",
-        "--get-regexp",
-        `^${checkpointSection}\\.base-`,
-      ]).catch(absentIsEmpty)
-    )
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const separator = line.indexOf(" ");
-        return [line.slice(0, separator), line.slice(separator + 1)] as const;
-      }),
-  );
-  const liveBranches = refs.filter(
-    (b) => b !== repository.baseBranch && issueKeys(b).length,
-  );
-  const activeCheckpoints = new Set(liveBranches.map(checkpointKey));
-  for (const key of checkpoints.keys()) {
-    if (!activeCheckpoints.has(key)) {
-      await run(["config", "--local", "--unset-all", key]);
-      checkpoints.delete(key);
-    }
-  }
-  // Upgrade old mirrors in place, preserving fork points even after a merge.
-  // The config write must finish before removing its previous ref.
-  const legacyPrefix = `refs/jiraboards/bases/${fingerprint(repository.baseBranch)}/`;
-  const legacyKeys = new Map(
-    liveBranches.map((branch) => [
-      legacyPrefix + fingerprint(branch),
-      checkpointKey(branch),
-    ]),
-  );
-  for (const line of (
-    await run([
-      "for-each-ref",
-      "--format=%(refname) %(objectname)",
-      legacyPrefix,
-    ])
-  )
-    .trim()
-    .split("\n")
-    .filter(Boolean)) {
-    const [ref, oid] = line.split(" ");
-    const key = legacyKeys.get(ref);
-    if (key && !checkpoints.has(key)) {
-      await run(["config", "--local", key, oid]);
-      checkpoints.set(key, oid);
-    }
-    await run(["update-ref", "-d", ref]);
-  }
-  for (const branch of branches) {
-    signal?.throwIfAborted();
-    const ref = `refs/heads/${branch}`,
-      branchKeys = issueKeys(branch);
-    let branchRange: string | null = null;
-    if (branch !== repository.baseBranch && branchKeys.length) {
-      const checkpoint = checkpointKey(branch);
-      const saved = checkpoints.get(checkpoint);
-      let base =
-        saved && /^[a-f0-9]{40,64}$/.test(saved)
-          ? await object(`${saved}^{commit}`)
-          : null;
-      const ancestor = base
-        ? await run(["merge-base", "--is-ancestor", base, ref])
-            .then(() => true)
-            .catch((e) => {
-              signal?.throwIfAborted();
-              if (e.code === 1) return false;
-              throw e;
-            })
-        : false;
-      if (!base || !ancestor) {
-        base = (
-          await run(["merge-base", `refs/heads/${repository.baseBranch}`, ref])
-        ).trim();
-        if (base === (await object(ref))) {
-          // A regular merge can still reveal topic commits off main's first parent.
-          // Seed the exclusion before the topic tip: when that tip is already
-          // reachable from base, the opposite order can produce an empty walk.
-          const topic = (
-            await run([
-              "rev-list",
-              "--reverse",
-              "--first-parent",
-              "--no-merges",
-              "--exclude-first-parent-only",
-              `^refs/heads/${repository.baseBranch}`,
-              ref,
-              "--",
-            ])
-          )
-            .trim()
-            .split("\n")
-            .filter(Boolean);
-          if (topic.length) base = (await object(`${topic[0]}^`)) ?? base;
-        }
-        await run(["config", "--local", checkpoint, base]);
-        checkpoints.set(checkpoint, base);
-      }
-      branchRange = `${base}..${ref}`;
-    }
-    // Only branch-specific commits inherit the key in its name.
-    const own = new Set(
-      branchRange
-        ? (
-            await run([
-              "rev-list",
-              "--first-parent",
-              "--no-merges",
-              branchRange,
-              "--",
-            ])
-          )
-            .trim()
-            .split("\n")
-        : [],
-    );
-    const history = commits(
-      await run([
+  const tips = [...new Set(branches.map((branch) => heads.get(branch)!))];
+  progress("history");
+  // Walk shared commit history once. stdin avoids Windows command-line limits.
+  const history = commits(
+    await run(
+      [
         "log",
+        "--stdin",
         "--reverse",
         "--topo-order",
         "--full-history",
@@ -323,23 +235,170 @@ export async function analyzeRepository(
         "--format=%x00%H%x00%ct%x00%B",
         "--name-status",
         "-z",
-        ref,
         "--",
         ...pathspecs,
-      ]),
-    );
+      ],
+      tips.join("\n") + "\n",
+    ),
+  ).filter((commit) => commit.changes.length);
+  if (
+    !history.some(
+      (commit) =>
+        !/^(Revert|Merge)\b/i.test(commit.message) &&
+        commit.changes.some(
+          (change) =>
+            ["A", "M", "R"].includes(change.kind) &&
+            repository.rules.some((rule) => matches(rule, change.path)),
+        ),
+    )
+  )
+    return finish([], history.length);
+
+  progress("graph", { matchingCommits: history.length });
+  const graph = new Map<string, string[]>();
+  const rank = new Map<string, number>();
+  for (const line of (
+    await run(
+      ["rev-list", "--topo-order", "--parents", "--stdin"],
+      [...new Set([...tips, baseHead])].join("\n") + "\n",
+    )
+  )
+    .trim()
+    .split("\n")
+    .filter(Boolean)) {
+    const [oid, ...parents] = line.split(" ");
+    graph.set(oid, parents);
+    rank.set(oid, rank.size);
+  }
+  // The complete graph preserves correctness for old branch tips with newer
+  // ancestors (non-monotonic commit dates); it contains no source file content.
+  const ancestorsOfBase = new Set<string>(),
+    stack = [baseHead];
+  while (stack.length) {
+    const oid = stack.pop()!;
+    if (ancestorsOfBase.has(oid)) continue;
+    ancestorsOfBase.add(oid);
+    stack.push(...(graph.get(oid) ?? []));
+  }
+  const baseFirstParent = new Set<string>();
+  for (let oid: string | undefined = baseHead; oid; oid = graph.get(oid)?.[0])
+    baseFirstParent.add(oid);
+  const isAncestor = (ancestor: string, tip: string): boolean => {
+    if (
+      !graph.has(ancestor) ||
+      !graph.has(tip) ||
+      rank.get(ancestor)! < rank.get(tip)!
+    )
+      return false;
+    const pending = [tip],
+      visited = new Set<string>();
+    while (pending.length) {
+      const oid = pending.pop()!;
+      if (oid === ancestor) return true;
+      if (visited.has(oid) || rank.get(oid)! > rank.get(ancestor)!) continue;
+      visited.add(oid);
+      pending.push(...(graph.get(oid) ?? []));
+    }
+    return false;
+  };
+  const commonBase = (tip: string) => {
+    const pending = [tip],
+      visited = new Set<string>();
+    let best: string | null = null;
+    while (pending.length) {
+      const oid = pending.pop()!;
+      if (visited.has(oid)) continue;
+      visited.add(oid);
+      if (ancestorsOfBase.has(oid)) {
+        if (!best || rank.get(oid)! < rank.get(best)!) best = oid;
+      } else pending.push(...(graph.get(oid) ?? []));
+    }
+    if (!best) throw new Error("У ветки нет общей истории с базовой веткой");
+    return best;
+  };
+  const firstParent = (tip: string, excluded: (oid: string) => boolean) => {
+    const result: string[] = [];
+    for (
+      let oid: string | undefined = tip;
+      oid && !excluded(oid);
+      oid = graph.get(oid)?.[0]
+    )
+      if ((graph.get(oid)?.length ?? 0) < 2) result.push(oid);
+    return result;
+  };
+  const eventBits = new Map(
+    history.map((commit, i) => [commit.sha, 1n << BigInt(i)]),
+  );
+  const reachableEvents = new Map<string, bigint>();
+  for (const [oid, parents] of [...graph].reverse()) {
+    let mask = eventBits.get(oid) ?? 0n;
+    for (const parent of parents) mask |= reachableEvents.get(parent) ?? 0n;
+    if (mask) reachableEvents.set(oid, mask);
+  }
+  const histories = new Map<bigint, Commit[]>();
+  const liveBranches = [...heads.keys()].filter(
+    (b) => b !== repository.baseBranch && issueKeys(b).length,
+  );
+  const checkpoints = await loadCheckpoints(
+    directory,
+    repository.baseBranch,
+    liveBranches,
+    fingerprint,
+    run,
+  );
+  const plans: Plan[] = [];
+  let processed = 0,
+    withChanges = 0;
+  progress("branches", {
+    branchesProcessed: 0,
+    matchingCommits: history.length,
+  });
+  for (const branch of branches) {
+    signal?.throwIfAborted();
+    const tip = heads.get(branch)!,
+      mask = reachableEvents.get(tip) ?? 0n;
+    processed++;
+    if (processed % 100 === 0) {
+      progress("branches", {
+        branchesProcessed: processed,
+        branchesWithChanges: withChanges,
+        matchingCommits: history.length,
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    if (!mask) continue;
+    withChanges++;
+    let branchHistory = histories.get(mask);
+    if (!branchHistory) {
+      branchHistory = history.filter(
+        (commit) => (mask & eventBits.get(commit.sha)!) !== 0n,
+      );
+      histories.set(mask, branchHistory);
+    }
+    const branchKeys = issueKeys(branch);
+    const own = new Set<string>();
+    if (branch !== repository.baseBranch && branchKeys.length) {
+      let base = checkpoints.bases.get(branch);
+      if (!base || !isAncestor(base, tip)) {
+        base = commonBase(tip);
+        if (base === tip) {
+          const topic = firstParent(tip, (oid) => baseFirstParent.has(oid));
+          if (topic.length)
+            base = graph.get(topic[topic.length - 1])?.[0] ?? base;
+        }
+        checkpoints.bases.set(branch, base);
+      }
+      for (const oid of firstParent(tip, (oid) => isAncestor(oid, base!)))
+        own.add(oid);
+    }
     const candidates = new Map<string, Candidate>();
-    for (const commit of history) {
-      const fromMessage = /^Merge\b/i.test(commit.message)
-        ? []
-        : issueKeys(commit.message);
-      // An explicit revert cannot become positive evidence by quoting a task key.
-      const isRevert = /^Revert\b/i.test(commit.message);
+    for (const commit of branchHistory) {
       const links = new Map<string, "commit" | "branch">();
-      if (!isRevert) {
+      if (!/^Revert\b/i.test(commit.message)) {
         if (own.has(commit.sha))
           branchKeys.forEach((key) => links.set(key, "branch"));
-        fromMessage.forEach((key) => links.set(key, "commit"));
+        if (!/^Merge\b/i.test(commit.message))
+          issueKeys(commit.message).forEach((key) => links.set(key, "commit"));
       }
       for (const change of commit.changes) {
         if (change.kind === "R") {
@@ -366,16 +425,16 @@ export async function analyzeRepository(
           for (const [issueKey, linkedBy] of links) {
             const key = `${issueKey}:${rule.id}:${change.path}`;
             if (candidates.has(key)) continue;
-            const baselinePath = change.oldPath ?? change.path;
-            const baseline =
-              change.kind === "A"
-                ? null
-                : await object(`${commit.sha}^:${baselinePath}`);
+            const baselinePath = change.oldPath ?? change.path,
+              parent = graph.get(commit.sha)?.[0];
             candidates.set(key, {
               path: change.path,
-              baseline,
               baselinePath,
               rule,
+              baselineQuery:
+                change.kind === "A" || !parent
+                  ? null
+                  : `${parent}:${baselinePath}`,
               evidence: {
                 issueKey,
                 linkedBy,
@@ -391,25 +450,54 @@ export async function analyzeRepository(
         }
       }
     }
-    for (const candidate of candidates.values()) {
-      if (!matches(candidate.rule, candidate.path)) continue;
-      const current = await object(`${ref}:${candidate.path}`);
-      if (
-        !current ||
-        (candidate.path === candidate.baselinePath &&
-          current === candidate.baseline)
-      )
-        continue;
-      const content = await run(["cat-file", "blob", current]);
-      if (
-        !content.trim() ||
-        (candidate.rule.contains && !content.includes(candidate.rule.contains))
-      )
-        continue;
-      const item = { ...candidate.evidence, path: candidate.path };
-      // One current explanation per task and signal in each repository is enough.
-      evidence.set(`${item.issueKey}:${item.signal}`, item);
-    }
+    for (const candidate of candidates.values())
+      if (matches(candidate.rule, candidate.path))
+        plans.push({ ...candidate, currentQuery: `${tip}:${candidate.path}` });
   }
-  return [...evidence.values()];
+  progress("objects", {
+    branchesProcessed: processed,
+    branchesWithChanges: withChanges,
+    candidates: plans.length,
+  });
+  const queries = [
+    ...new Set(
+      plans.flatMap((p) =>
+        p.baselineQuery ? [p.currentQuery, p.baselineQuery] : [p.currentQuery],
+      ),
+    ),
+  ];
+  const info = await readGitObjectInfo(queries, binary);
+  const active = plans.filter((p) => {
+    const current = info.get(p.currentQuery),
+      baseline = p.baselineQuery ? info.get(p.baselineQuery) : null;
+    return (
+      current?.type === "blob" &&
+      !(p.path === p.baselinePath && current.oid === baseline?.oid)
+    );
+  });
+  const contents = await readGitBlobs(
+    [
+      ...new Map(
+        active.map((p) => {
+          const object = info.get(p.currentQuery)!;
+          return [object.oid, object] as const;
+        }),
+      ).values(),
+    ],
+    binary,
+  );
+  const evidence = new Map<string, GitEvidence>();
+  for (const candidate of active) {
+    const content = contents.get(info.get(candidate.currentQuery)!.oid)!;
+    if (
+      !content.trim() ||
+      (candidate.rule.contains && !content.includes(candidate.rule.contains))
+    )
+      continue;
+    const item = { ...candidate.evidence, path: candidate.path };
+    evidence.set(`${item.issueKey}:${item.signal}`, item);
+  }
+  signal?.throwIfAborted();
+  await checkpoints.save();
+  return finish([...evidence.values()], history.length, queries.length);
 }

@@ -4,6 +4,8 @@ import { execFile, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { GitSyncService } from "../server/git-sync.ts";
+import { CHECKPOINT_FILE } from "../server/git-checkpoints.ts";
+import { createLogger } from "../server/diagnostics.ts";
 import {
   mkdtempSync,
   mkdirSync,
@@ -626,7 +628,7 @@ test("reverting an archive-only rename restores the original absence of a task s
   }
 });
 
-test("long mirror paths use config.lock instead of hash-nested ref locks", async () => {
+test("long mirror paths use one short checkpoint file instead of hash-nested ref locks", async () => {
   const f = fixture(),
     root = mkdtempSync(join(tmpdir(), "jira-long-path-"));
   try {
@@ -677,13 +679,11 @@ test("long mirror paths use config.lock instead of hash-nested ref locks", async
       run("for-each-ref", "--format=%(refname)", "refs/jiraboards/"),
       "",
     );
-    const key = `jiraboards-${fingerprint("main")}.base-${fingerprint("feature/APP-1")}`;
-    assert.match(run("config", "--local", "--get", key), /^[a-f0-9]{40}$/);
-    assert.ok(
-      readFileSync(join(directory, "config"), "utf8").includes(
-        "base-" + fingerprint("feature/APP-1"),
-      ),
+    const saved = JSON.parse(
+      readFileSync(join(directory, CHECKPOINT_FILE), "utf8"),
     );
+    assert.match(saved.bases.main["feature/APP-1"], /^[a-f0-9]{40}$/);
+    assert.ok(join(directory, CHECKPOINT_FILE + ".12345678.tmp").length < 260);
     assert.deepEqual(
       (await analyzeRepository(directory, repository, 3, undefined, now)).map(
         (e) => e.issueKey,
@@ -696,7 +696,7 @@ test("long mirror paths use config.lock instead of hash-nested ref locks", async
   }
 });
 
-test("legacy branch refs migrate to local config without losing a merged task link and stale checkpoints are pruned", async () => {
+test("legacy refs and config migrate in batches without losing merged task links", async () => {
   const f = fixture();
   try {
     const fork = f.run("rev-parse", "HEAD");
@@ -706,6 +706,8 @@ test("legacy branch refs migrate to local config without losing a merged task li
     f.commit("Add task without a key");
     const legacy = `refs/jiraboards/bases/${fingerprint("main")}/${fingerprint(branch)}`;
     f.run("update-ref", legacy, fork);
+    const key = `jiraboards-${fingerprint("main")}.base-${fingerprint(branch)}`;
+    f.run("config", "--local", key, fork);
     // Another dashboard can use a different base branch in the same mirror.
     const other = `jiraboards-${fingerprint("release")}.base-${fingerprint(branch)}`;
     f.run("config", "--local", other, fork);
@@ -719,11 +721,17 @@ test("legacy branch refs migrate to local config without losing a merged task li
       f.run("for-each-ref", "--format=%(refname)", "refs/jiraboards/"),
       "",
     );
-    const key = `jiraboards-${fingerprint("main")}.base-${fingerprint(branch)}`;
-    assert.equal(f.run("config", "--local", "--get", key), fork);
+    const checkpoint = () =>
+      JSON.parse(readFileSync(join(f.path, ".git", CHECKPOINT_FILE), "utf8"));
+    assert.equal(checkpoint().bases.main[branch], fork);
+    assert.throws(
+      () => f.run("config", "--local", "--get", key),
+      (error: unknown) => (error as { status: number }).status === 1,
+    );
     assert.equal(f.run("config", "--local", "--get", other), fork);
     f.run("branch", "-D", branch);
     assert.equal((await f.analyze()).length, 0);
+    assert.equal(checkpoint().bases.main[branch], undefined);
     assert.throws(
       () => f.run("config", "--local", "--get", key),
       (error: unknown) => (error as { status: number }).status === 1,
@@ -779,5 +787,161 @@ test("first scan of a named branch at the base tip does not inherit other tasks"
     );
   } finally {
     f.close();
+  }
+});
+
+test("hundreds of distinct branch tips share history, object reads and a checkpoint write", async () => {
+  const f = fixture();
+  try {
+    f.write("openspec/specs/base/spec.md", "A shared upstream requirement\n");
+    f.commit("APP-900 upstream spec");
+    const base = f.run("rev-parse", "HEAD");
+    let input = "";
+    for (let i = 1; i <= 300; i++) {
+      const body = `Code-only branch ${i}\n`;
+      input += `commit refs/heads/feature/APP-${i}\ncommitter Test <test@example.invalid> 1793527200 +0000\ndata 10\nCode work\nfrom ${base}\nM 100644 inline code.txt\ndata ${Buffer.byteLength(body)}\n${body}\n`;
+    }
+    execFileSync("git", ["fast-import", "--quiet"], {
+      cwd: f.path,
+      input,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const records: { event: string; fields: Record<string, unknown> }[] = [];
+    const log = createLogger("debug", [], {}, (_level, event, fields) =>
+      records.push({ event, fields }),
+    );
+    const evidence = await analyzeRepository(
+      join(f.path, ".git"),
+      repository,
+      3,
+      undefined,
+      now,
+      log,
+    );
+    assert.deepEqual(
+      evidence.map((e) => e.issueKey),
+      ["APP-900"],
+    );
+    const commands = records.filter((r) => r.event === "bitbucket.git.started");
+    assert.ok(
+      commands.length <= 10,
+      `${commands.length} processes for 301 branches`,
+    );
+    assert.equal(commands.filter((r) => r.fields.command === "log").length, 1);
+    assert.equal(
+      commands.filter((r) => r.fields.command === "rev-list").length,
+      1,
+    );
+    assert.equal(
+      commands.filter((r) => r.fields.command === "cat-file").length,
+      2,
+    );
+    assert.ok(
+      records.some(
+        (r) =>
+          r.event === "bitbucket.analysis.progress" &&
+          r.fields.branchesProcessed === 300,
+      ),
+    );
+    const saved = JSON.parse(
+      readFileSync(join(f.path, ".git", CHECKPOINT_FILE), "utf8"),
+    );
+    assert.equal(Object.keys(saved.bases.main).length, 300);
+    assert.equal(
+      records.find((r) => r.event === "bitbucket.analysis.completed")!.fields
+        .branches,
+      301,
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test("a repository with no relevant artifacts finishes before per-branch analysis", async () => {
+  const f = fixture();
+  try {
+    const head = f.run("rev-parse", "HEAD");
+    execFileSync("git", ["update-ref", "--stdin"], {
+      cwd: f.path,
+      input: Array.from(
+        { length: 300 },
+        (_, i) => `create refs/heads/feature/APP-${i + 1} ${head}\n`,
+      ).join(""),
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const commands: unknown[] = [];
+    const log = createLogger("debug", [], {}, (_level, event, fields) => {
+      if (event === "bitbucket.git.started") commands.push(fields);
+    });
+    assert.deepEqual(
+      await analyzeRepository(
+        join(f.path, ".git"),
+        repository,
+        3,
+        undefined,
+        now,
+        log,
+      ),
+      [],
+    );
+    assert.equal(commands.length, 2);
+  } finally {
+    f.close();
+  }
+});
+
+test("batch object reads preserve Unicode, newline paths, missing objects and byte lengths", async () => {
+  const f = fixture();
+  try {
+    const path = "openspec/changes/задача\nс переносом/tasks.md";
+    f.write(path, "# Требование\n- [ ] Проверка 😀\n");
+    f.commit("APP-1 Unicode artifact");
+    const evidence = await f.analyze();
+    assert.equal(evidence[0].path, path);
+    assert.equal(evidence[0].issueKey, "APP-1");
+    f.run("rm", path);
+    f.commit("Remove artifact", "2026-12-01T10:00:00Z");
+    assert.deepEqual(await f.analyze(), []);
+  } finally {
+    f.close();
+  }
+});
+
+test("Jira startup and interval triggers do not repeat the independent Git scheduler", async () => {
+  const store = new Store(":memory:");
+  let gitCalls = 0,
+    jiraCalls = 0;
+  const sync = new SyncService(
+    store,
+    config(),
+    async () => {
+      jiraCalls++;
+      return [issue];
+    },
+    async () => {
+      gitCalls++;
+      return [];
+    },
+  );
+  const d = store.saveDashboard({
+    ...defaultDashboard(),
+    source: {
+      jql: "project=APP",
+      categories: [category],
+      bitbucket: settings(),
+    },
+  });
+  try {
+    await sync.run(d.id, "startup");
+    await sync.run(d.id, "interval");
+    assert.equal(jiraCalls, 2);
+    assert.equal(gitCalls, 0);
+    await sync.gitSync.run(d.id);
+    assert.equal(gitCalls, 1);
+    await sync.run(d.id);
+    assert.equal(gitCalls, 2);
+  } finally {
+    await sync.stop();
+    store.close();
   }
 });
